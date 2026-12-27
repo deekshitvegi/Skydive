@@ -139,3 +139,21 @@ def test_paced_clicks(target):
     output = proc.communicate(timeout=4)[0].decode().splitlines()
     assert [line.split(" ")[1] for line in output if line.startswith("clicked ")] == seq * 3
     print("12-click timings (ms)", json.dumps(results))
+
+
+def test_minimize_and_restore_external_app(target):
+    from kite import native
+    from kite.window_intent import parse_window
+
+    proc, t = target
+    for words, expect in [("Minimize this window", True), ("Restore this window", False)]:
+        cmd = parse_window(words)
+        if expect:
+            result = native.execute(cmd, t, threading.Event(), threading.Event())
+            assert result.changed
+        else:
+            # Named targets can be selected even when minimized.
+            text, changed = native.control_window(t, cmd, lambda: None)
+            assert changed
+        assert bool(win32gui.IsIconic(t.hwnd)) == expect
+    assert proc.poll() is None

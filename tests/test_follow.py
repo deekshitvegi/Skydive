@@ -135,3 +135,77 @@ def test_only_requested_mic_test_no_screen(panel, monkeypatch):
     w.command("Can you hear me?", True)
     assert "hear you" in w.details.toPlainText()
     assert not w.shared and not w.target
+
+
+@pytest.mark.parametrize(
+    "phrase", ["Let's go there.", "It's coded.", "There you go.", "It's a nice video.", "Go there."]
+)
+def test_unclear_voice_cannot_select_a_link(phrase, panel, monkeypatch):
+    w = panel
+
+    def unexpected(*a, **kw):
+        pytest.fail("unclear speech should not trigger model or action routing")
+
+    monkeypatch.setattr(w, "job", unexpected)
+    monkeypatch.setattr(w, "enable_follow", unexpected)
+    w.on_audio(w.voice.serial, "final", (1, phrase, True, 0.12))
+    assert w.phase == "idle"
+    assert w.pending is None and w.pending_window is None
+    assert w.stage.text() == "Please repeat"
+    assert not w.yes.isVisible()
+    assert "No action taken" in w.details.toPlainText()
+
+
+@pytest.mark.parametrize(
+    "phrase,action,app",
+    [
+        ("Minimize Codex.", "minimize", "Codex"),
+        ("I said minimize codecs.", "minimize", "Codex"),
+        ("Exit fullscreen from YouTube.", "fullscreen", "YouTube"),
+        ("Minimise Code X", "minimize", "Codex"),
+    ],
+)
+def test_native_voice_bypasses_image_planning(panel, monkeypatch, phrase, action, app):
+    from kite import native
+
+    w = panel
+    w.review_all = False
+    target = SimpleNamespace(hwnd=777)
+    called = []
+    monkeypatch.setattr(native, "pick", lambda c, t, p: target)
+
+    def handle(cmd, target, *args):
+        called.append((cmd.action, cmd.app))
+        return native.Result("Verified.", target, True, 0.03)
+
+    monkeypatch.setattr(native, "execute", handle)
+
+    def forbid(*args):
+        pytest.fail("visual planner should not be called")
+
+    monkeypatch.setattr(w.brain, "ask", forbid)
+    w.on_audio(w.voice.serial, "final", (1, phrase, True, 0.21))
+    until = time.monotonic() + 2
+    while time.monotonic() < until and w.phase != "idle":
+        QApplication.processEvents()
+    assert called == [(action, app)]
+    assert w.phase == "idle" and w.details.toPlainText() == "Verified."
+    assert w.pending is None and w.pending_window is None and not w.yes.isVisible()
+
+
+def test_review_every_plan_stays_opt_in(panel, monkeypatch):
+    from kite import native
+
+    w = panel
+    w.review_all = True
+    calls = []
+    monkeypatch.setattr(native, "pick", lambda *a: SimpleNamespace(hwnd=42))
+    monkeypatch.setattr(native, "execute", lambda *a: calls.append(a))
+    w.command("Minimize Codex")
+    until = time.monotonic() + 1
+    while time.monotonic() < until and w.phase != "review":
+        QApplication.processEvents()
+    assert w.phase == "review" and not calls
+    assert "Minimize Codex" in w.details.toPlainText()
+    w.cancel_action()
+    assert w.pending_window is None and not calls

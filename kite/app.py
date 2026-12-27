@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import access, planner, screen
+from . import access, native, planner, screen, window_intent
 from . import windows as win
 from .actions import Driver
 from .inference import ROOT
@@ -180,6 +180,8 @@ class Live(QWidget):
         self.closed = False
         self.phase = "idle"
         self.pending = None
+        self.pending_window = None
+        self.window_feedback_until = 0.0
         self.frame_no = 0
         self.frame = None
         self.counter = deque()
@@ -656,7 +658,9 @@ class Live(QWidget):
         )
 
     def connect_app(self, title, t, automatic=False):
-        self.cancel_action(False)
+        keep_feedback = automatic and time.monotonic() < self.window_feedback_until
+        if not keep_feedback:
+            self.cancel_action(False)
         try:
             win.allowed(t)
         except Exception as ex:
@@ -679,6 +683,8 @@ class Live(QWidget):
         self.frame = None
         self.frame_no = 0
         self.view.clear()
+        if native.app_name(t) == "Codex":
+            title = "Codex"
         self.caption.setText(
             ("Live  ·  " if self.follow else "Pinned  ·  ")
             + title[:36]
@@ -690,18 +696,23 @@ class Live(QWidget):
         )
         win.run_thread(self.feed.run)
         app = win.process_name(t).lower()
-        if app in ("calculator", "calculatorapp"):
+        if native.app_name(t) == "Codex":
+            self.examples(["Minimize Codex", "Show numbers", "What do you see?"])
+        elif native.youtube(t):
+            self.examples(["Exit YouTube full screen", "Show numbers", "What do you see?"])
+        elif app in ("calculator", "calculatorapp"):
             self.examples(["Calculate 7 plus 5", "Click Clear", "What is on screen?"])
         elif app == "notepad":
             self.examples(['Type "Hello from Kite"', "What do you see?", "Show numbers"])
         else:
             self.examples(["Show numbers", "Scroll down", "What do you see?"])
-        self.set_state(
-            "Following screen" if self.follow else "Pinned",
-            "The preview follows your active app. Ask “What do you see?” for the whole display, or say which control to click."
-            if self.follow
-            else "Only the pinned window is shared. Use Follow screen to switch automatically.",
-        )
+        if not keep_feedback:
+            self.set_state(
+                "Following screen" if self.follow else "Pinned",
+                "The preview follows your active app. Ask “What do you see?” for the whole display, or say which control to click."
+                if self.follow
+                else "Only the pinned window is shared. Use Follow screen to switch automatically.",
+            )
         self.mode_changed()
         self.update_controls()
 
@@ -798,6 +809,8 @@ class Live(QWidget):
         self.cancel = threading.Event()
         self.phase = "idle"
         self.pending = None
+        self.pending_window = None
+        self.window_feedback_until = 0.0
         self.view.steps = []
         self.view.aim = None
         self.pointer.clear()
@@ -911,7 +924,7 @@ class Live(QWidget):
             "allow once",
             "confirm",
         ):
-            if confident and not self.input_mode.currentIndex():
+            if confident and (self.pending_window or not self.input_mode.currentIndex()):
                 self.approve()
             elif self.input_mode.currentIndex():
                 self.set_state("Review required", "Click Allow plan to use your physical mouse.")
@@ -922,6 +935,13 @@ class Live(QWidget):
         self.started = time.perf_counter()
         self.request = q
         self.last_interaction = time.monotonic()
+        control = window_intent.parse_window(raw)
+        if control and confident:
+            self.request_window_action(control)
+            return
+        if window_intent.needs_window_clarification(raw):
+            self.ask_to_repeat(raw)
+            return
         if key in (
             "follow screen",
             "follow my screen",
@@ -1040,10 +1060,10 @@ class Live(QWidget):
         ):
             self.launch("calculator", q)
             return
-        if key in ("mini mode", "minimize kite", "hide kite", "compact mode"):
+        if key in ("mini mode", "minimize kite", "minimize kite live", "hide kite", "compact mode"):
             self.compact()
             return
-        if key in ("show kite", "show controls", "expand kite"):
+        if key in ("show kite", "show controls", "expand kite", "restore kite", "maximize kite"):
             self.restore()
             return
         if key in (
@@ -1116,6 +1136,12 @@ class Live(QWidget):
             if len(hits) > 1:
                 self.set_state("Pick a window", "Several windows match. Click the one you want.")
                 return
+        if from_voice and not window_intent.explicit_action(q) and not screen.wants_display(q):
+            from .intent import is_question
+
+            if not is_question(q) and key not in win.KEYS:
+                self.ask_to_repeat(raw)
+                return
         if self.follow:
             self.enable_follow()
             if screen.wants_display(q) and not (
@@ -1160,6 +1186,62 @@ class Live(QWidget):
 
         self.job("plan", build)
 
+    def ask_to_repeat(self, raw):
+        self.speech_queue.clear()
+        hint = window_intent.hint(raw)
+        self.complete("Please repeat", f"I heard “{raw}”. No action taken.\n\n{hint}")
+
+    def request_window_action(self, control):
+        """Bind an explicit app command once. Never infer it from screenshot contents."""
+        self.arm()
+        self.view.marks = []
+        self.view.steps = []
+        self.phase = "window"
+        self.set_state("Checking window", control.label)
+        self.update_controls()
+        pinned = not self.follow
+        tracked = self.target
+        if not tracked and not control.app and not pinned:
+            choice = screen.foreground()
+            if choice:
+                tracked = choice[1]
+
+        def bind():
+            target = native.pick(control, tracked, pinned)
+            return control, target
+
+        self.job("window_bound", bind)
+
+    def run_window_action(self):
+        if not self.pending_window or self.stop.is_set():
+            return
+        control, target = self.pending_window
+        self.pending_window = None
+        cancel = self.cancel
+        stop = self.stop
+        self.phase = "window"
+        self.set_state("Working…", control.label)
+        self.update_controls()
+        owners = (int(self.winId()), int(self.mini.winId()))
+        self.job("window_done", lambda: native.execute(control, target, cancel, stop, owners))
+
+    def finish_window_action(self, message, success):
+        # The requested resize/minimize can intentionally invalidate a preview.
+        # Reattach after the native result, without erasing it or sending another input.
+        if self.target and (not native.valid(self.target, False) or self.feed.stop.is_set()):
+            self.epoch += 1
+            self.feed.stop.set()
+            self.target = self.frame = self.feed = self.driver = None
+            self.view.clear()
+            self.pointer.clear()
+        self.last_foreground = None
+        self.window_feedback_until = time.monotonic() + 6
+        self.complete(
+            "Window updated" if success else "Window status",
+            message,
+            message if self.active_voice else "",
+        )
+
     def propose(self, plan, frame, bounds, title):
         if plan.answer:
             self.complete("Answer", plan.answer, plan.answer)
@@ -1196,11 +1278,22 @@ class Live(QWidget):
             if not self.isVisible() or not self.isActiveWindow():
                 self.restore()
             self.update_controls()
-            self.say("Please check the preview.")
+            if self.input_mode.currentIndex():
+                self.say("This would use your mouse. Check the target before allowing it.")
+            elif self.review_all:
+                self.say("Review is on. Say allow plan or cancel.")
+            else:
+                self.say("Please confirm the highlighted action, or say cancel.")
         else:
             self.approve()
 
     def approve(self):
+        if self.pending_window:
+            if self.phase == "review" and time.monotonic() <= self.expire:
+                self.run_window_action()
+            else:
+                self.cancel_action()
+            return
         if not self.pending or not self.target or self.stop.is_set():
             return
         if self.phase == "review" and time.monotonic() > self.expire:
@@ -1253,6 +1346,7 @@ class Live(QWidget):
     def complete(self, heading, text, reply=""):
         self.phase = "idle"
         self.pending = None
+        self.pending_window = None
         self.view.steps = []
         self.update_controls()
         self.set_state(heading, text)
@@ -1271,6 +1365,16 @@ class Live(QWidget):
         if self.epoch != epoch or self.stop.is_set():
             return
         if kind == "lost":
+            if self.phase == "window":
+                return
+            if time.monotonic() < self.window_feedback_until and self.target:
+                self.epoch += 1
+                self.feed.stop.set()
+                self.target = self.frame = self.feed = self.driver = None
+                self.view.clear()
+                self.last_foreground = None
+                self.update_controls()
+                return
             self.change_target()
             if self.follow:
                 self.set_state(
@@ -1280,6 +1384,25 @@ class Live(QWidget):
                 self.set_state("Disconnected", value)
             return
         if self.turn != turn or self.cancel.is_set():
+            return
+        if kind == "window_bound":
+            self.pending_window = value
+            if self.review_all:
+                self.phase = "review"
+                self.expire = time.monotonic() + 45
+                self.set_state(
+                    "Confirm window action", value[0].label + "?\n\nSay “allow plan” or “cancel”."
+                )
+                self.update_controls()
+                if self.active_voice:
+                    self.say("Review is on. Confirm or cancel this window action.")
+            else:
+                self.run_window_action()
+            return
+        if kind == "window_done":
+            self.last_action = f"Window action  ·  {time.perf_counter() - self.started:.2f} s"
+            self.metrics()
+            self.finish_window_action(value.text, value.changed)
             return
         if kind == "launch":
             title, t, rest = value
@@ -1356,6 +1479,9 @@ class Live(QWidget):
             )
         if kind == "error":
             self.speech_queue.clear()
+            if self.phase == "window":
+                self.finish_window_action(value, False)
+                return
             self.complete("Paused", value, value if self.active_voice else "")
 
     def tick(self):
@@ -1538,14 +1664,17 @@ class Live(QWidget):
             if safe_open and not safe_open[1]:
                 certain = True
             if not certain and norm(text) not in ("stop", "stop listening", "cancel"):
-                self.entry.setText(text)
+                self.cancel_action(False)
+                self.speech_queue.clear()
                 self.set_state(
-                    "Please repeat", "I’m unsure about that. Try again or correct the words below."
+                    "Please repeat",
+                    f"I heard “{text}”. No action taken. Please repeat it or type the command.",
                 )
+
                 return
             # Multiple complete sentences can be decoded together on cold starts.
             # Keep their order and bind them to the target. Don't queue confirmations.
-            if self.phase in ("launching", "acting", "planning") or (
+            if self.phase in ("launching", "acting", "planning", "window") or (
                 self.speech_queue and self.phase == "idle"
             ):
                 if len(self.speech_queue) >= 3 or norm(text) in (
