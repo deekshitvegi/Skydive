@@ -16,13 +16,40 @@ def plain(text):
     return " ".join(text.replace("“", '"').replace("”", '"').split()).strip()
 
 
+_LEAD_IN = re.compile(
+    r"^(?:(?:hey |okay |ok |hi |hello )?(?:kite|kyte)|"
+    r"c[’']?mon|come on|okay|ok|all right|alright|hey|well|um+|uh+|er+|so|please|"
+    r"can you|could you|would you(?: mind)?|will you|kindly|go ahead and|"
+    r"i (?:want|need) you to|i(?:'d| would) like you to|just|now|then|and)\b[\s,.:;!?–—-]+",
+    re.I,
+)
+
+
 def strip_request(text):
-    return re.sub(
-        r"^(?:(?:(?:hey |okay |ok )?kite|okay|please|can you|could you|would you|go ahead and|i want you to|just|now|then|and)\b[,\s]+)+",
-        "",
-        plain(text),
-        flags=re.I,
-    ).strip()
+    """Consume lead-ins at the beginning only. Never rewrite a dictated payload."""
+    remaining = plain(text)
+    for _ in range(10):
+        match = _LEAD_IN.match(remaining)
+        if not match:
+            break
+        remaining = remaining[match.end() :]
+        if "would you mind" in match.group(0).casefold():
+            verb, _, rest = remaining.partition(" ")
+            base = {
+                "launching": "launch",
+                "starting": "start",
+                "opening": "open",
+                "clicking": "click",
+                "typing": "type",
+                "minimizing": "minimize",
+                "switching": "switch",
+                "exiting": "exit",
+                "scrolling": "scroll",
+                "closing": "close",
+            }.get(verb.lower())
+            if base:
+                remaining = f"{base} {rest}".rstrip()
+    return remaining.strip()
 
 
 def sensitive(s):
@@ -408,13 +435,15 @@ def open_request(raw):
     text = strip_request(raw)
     text = re.sub(r"^(?:hey[, ]+|ok[, ]+|hello[, ]+)?(?:kite|kai|kyle|kites)[, .]+", "", text, flags=re.I)
     text = strip_request(text)
-    if re.search(r"\b(?:never|don t|do not|cancel|stop|instead of|donot)\b", norm(text)):
+    text = re.sub(r"^(?:(?:no|sorry)[ ,]+)?i (?:said|meant|asked you to)\b[,\s.:]+", "", text, flags=re.I)
+    text = strip_request(text)
+    if re.search(r"\b(?:never|don t|do not|cancel|stop|instead of|donot|not|except)\b", norm(text)):
         return None
     m = re.fullmatch(
-        r"(?:(?:open(?:\s+up)?|start(?:\s+up)?|launch|bring up|pull up|switch (?:to|over to)|use|show(?: me)?|go to|run)[\s,.:;-]*)?"
+        r"(?:(?:open(?:\s+up)?|start(?:\s+up)?|launch|bring up|pull up|switch (?:to|over to)|use|show(?: me)?|go to|run|pop open|bring back|take me to|fire up)[\s,.:;-]*)?"
         r"(?:(?:my|a|the|windows|microsoft|default|an)[\s-]+)*"
-        r"(calculator(?:s)?|calc(?:\s*ulator)?|calculate(?:r|or)|calcu\s*lator|cal[kc]ulator|note[\s-]?pad|paint)"
-        r"(?:\s+(?:app|application|window|now|for me|please|on (?:my|the) (?:pc|computer|laptop|desktop|screen)|right now))*"
+        r"(calculator(?:s)?|calc(?:\s*ulator)?|calculate(?:r|or)|calcu\s*lator|cal[kc]ulator|note[\s-]?pad|paint|(?:google[ ,.-]*)?chrome|(?:microsoft )?edge|(?:mozilla )?firefox|file explorer|windows explorer)"
+        r"(?:[ ,]+(?:app|application|browser|window|now|for me|please|on (?:my|the) (?:pc|computer|laptop|desktop|screen)|right now|again|thanks|thank you))*"
         r"(?:[.!,;:\s]+(?:(?:and|then|please|also)\s+)*(.*?))?[.?!]*",
         text,
         re.I,
@@ -422,7 +451,18 @@ def open_request(raw):
     if not m:
         return None
     name = norm(m[1]).replace(" ", "")
-    key = "notepad" if name == "notepad" else "paint" if name == "paint" else "calculator"
+    key = {
+        "notepad": "notepad",
+        "paint": "paint",
+        "googlechrome": "chrome",
+        "chrome": "chrome",
+        "microsoftedge": "edge",
+        "edge": "edge",
+        "firefox": "firefox",
+        "mozillafirefox": "firefox",
+        "fileexplorer": "explorer",
+        "windowsexplorer": "explorer",
+    }.get(name, "calculator")
     rest = (m[2] or "").strip(" \t.,!?;")
     if norm(rest) in {"please", "for me", "right now", "now", "please for me"}:
         rest = ""

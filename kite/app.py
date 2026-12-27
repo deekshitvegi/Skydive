@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import access, native, planner, screen, window_intent
+from . import access, apps, native, planner, screen, window_intent
 from . import windows as win
 from .actions import Driver
 from .inference import ROOT
@@ -735,34 +735,11 @@ class Live(QWidget):
             self.change_target()
         self.arm()
         self.phase = "launching"
-        self.set_state("Opening app", key.title())
+        self.launch_key = key
+        self.set_state("Opening app", apps.LABELS[key])
         self.update_controls()
-
-        def do_launch():
-            def find():
-                return [
-                    (s, t)
-                    for s, t in win.windows()
-                    if win.process_name(t).lower()
-                    in {key, key + "app", "mspaint" if key == "paint" else key}
-                ]
-
-            items = find()
-            if not items:
-                win.launch_known(key)
-            end = time.monotonic() + 9
-            while not items and time.monotonic() < end:
-                if cancel.wait(0.11):
-                    raise InterruptedError
-                items = find()
-            if not items:
-                raise Halt("Open the app, then use Refresh.")
-            if len(items) > 1:
-                raise Halt("Several windows match. Please select the one you want.")
-            return *items[0], rest
-
-        cancel = self.cancel
-        self.job("launch", do_launch)
+        cancel, stop = self.cancel, self.stop
+        self.job("launch", lambda: apps.find(key, cancel, stop, rest))
 
     def job(self, tag, fn):
         e, n = self.epoch, self.turn
@@ -1406,15 +1383,24 @@ class Live(QWidget):
             return
         if kind == "launch":
             title, t, rest = value
+            key = self.launch_key
             try:
-                if gui.IsIconic(t.hwnd):
-                    gui.ShowWindow(t.hwnd, 9)
-                gui.SetForegroundWindow(t.hwnd)
-            except Exception:
-                pass
-            self.connect_app(title, t)
-            if not self.target:
+                if not apps.is_app(key, t):
+                    raise Halt("The selected app changed. No input was sent.")
+                foreground = apps.activate(t)
+                self.connect_app(title, t)
+            except (Halt, OSError):
+                self.complete("App unavailable", "That window changed while opening. Please try again.")
                 return
+            if self.target != t:
+                return
+            if not foreground:
+                self.set_state(
+                    "App found", f"{apps.LABELS[key]} is open. Windows kept the current window in front."
+                )
+                self.speech_queue.clear()
+                return
+            self.set_state("Connected", f"{apps.LABELS[key]} is open and in front.")
             if rest:
                 epoch = self.epoch
                 turn = self.turn
@@ -1424,8 +1410,8 @@ class Live(QWidget):
                         self.command(rest, self.active_voice)
 
                 QTimer.singleShot(360, resume)
-            elif self.active_voice:
-                self.say("Ready.")
+            elif self.active_voice and not self.speech_queue:
+                self.say(f"{apps.LABELS[key]} is open.")
         if kind == "screen":
             self.complete("Screen answer", value, value)
             return
