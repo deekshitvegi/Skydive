@@ -12,11 +12,16 @@ def pytest_addoption(parser):
     parser.addoption(
         "--models", action="store_true", help="Run local inference against generated test speech."
     )
+    parser.addoption(
+        "--microphone",
+        action="store_true",
+        help="Open the Windows input device and discard its samples. No audio is saved.",
+    )
 
 
 def pytest_collection_modifyitems(config, items):
     for case in items:
-        for mark in ("desktop", "models"):
+        for mark in ("desktop", "models", "microphone"):
             if mark in case.keywords and not config.getoption("--" + mark):
                 case.add_marker(pytest.mark.skip(reason="Opt in with --" + mark))
 
