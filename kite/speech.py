@@ -15,6 +15,7 @@ import soxr
 from pysilero_vad import SileroVoiceActivityDetector
 
 from .inference import ROOT, available
+from .utterance import BASE_PROMPT, needs_retry, suggestion, vocabulary
 
 RATE = 16000
 BLOCK = 512  # 32 ms speech detection windows
@@ -37,12 +38,15 @@ class Transcript:
     text: str
     certain: bool
     seconds: float
+    alternative: str = ""
 
 
 class Ear:
     def __init__(self):
         self.model = None
         self.backend = ""
+        self.model_name = ""
+        self.terms = ""
         self.lock = threading.Lock()
 
     def load(self):
@@ -53,10 +57,14 @@ class Ear:
             gpu = available() > 2000 and enable_cuda()
             from faster_whisper import WhisperModel
 
-            for device in ["cuda", "cpu"] if gpu else ["cpu"]:
+            paths = [(ROOT / "whisper-turbo", "Large v3 Turbo"), (ROOT / "whisper", "Medium English")]
+            devices = ["cuda", "cpu"] if gpu else ["cpu"]
+            for path, name, device in [
+                (p, n, d) for d in devices for p, n in paths if (p / "model.bin").is_file()
+            ]:
                 try:
                     self.model = WhisperModel(
-                        str(ROOT / "whisper"),
+                        str(path),
                         device=device,
                         compute_type="int8_float16" if device == "cuda" else "int8",
                         cpu_threads=5,
@@ -64,14 +72,14 @@ class Ear:
                         num_workers=1,
                     )
                     self.backend = device.upper()
+                    self.model_name = name
                     self._decode(np.zeros(RATE, dtype=np.float32), True)
                     return self.backend
                 except Exception:
                     self.model = None
-                    if device == "cpu":
-                        raise
+            raise RuntimeError("No local Whisper model could be initialized. Run Setup.cmd.")
 
-    def _decode(self, wave, partial=False):
+    def _decode(self, wave, partial=False, second=False):
         # Bound speech gain and remove DC. Do not hard-trim consonants at either end.
         x = np.array(wave, dtype=np.float32, copy=True)
         x -= x.mean()
@@ -84,17 +92,15 @@ class Ear:
             task="transcribe",
             condition_on_previous_text=False,
             temperature=0,
-            beam_size=1 if partial else 3,
+            beam_size=1 if partial else 5 if second else 3,
             without_timestamps=True,
             max_new_tokens=120,
             compression_ratio_threshold=2.3,
             vad_filter=False,
             no_speech_threshold=0.52,
             repetition_penalty=1.03,
-            initial_prompt=(
-                "Windows voice controls. Apps include Codex, YouTube, Chrome, Notepad and Calculator. "
-                "Minimize, maximize, restore, exit full screen, click, type, clear, scroll."
-            ),
+            initial_prompt="English desktop commands." if second else BASE_PROMPT,
+            hotwords=(self.terms or vocabulary()) if second else self.terms or None,
         )
         parts = list(fragments)
         text = " ".join(s.text.strip() for s in parts).strip()
@@ -108,7 +114,17 @@ class Ear:
         if self.model is None:
             self.load()
         with self.lock:
-            return self._decode(wave, partial)
+            result = self._decode(wave, partial)
+            if not partial and len(wave) < RATE * 9 and needs_retry(result.text, result.certain):
+                # Retry this utterance while still in RAM. No new utterance, file or network call.
+                try:
+                    retry = self._decode(np.pad(wave, (3200, 4800)), second=True)
+                except Exception:
+                    return result
+                result.seconds += retry.seconds
+                if retry.certain:
+                    result.alternative = suggestion(result.text, retry.text)
+            return result
 
 
 class Segmenter:
@@ -143,7 +159,11 @@ class Segmenter:
         self.sample_id = 0
         self.reject_until_quiet = False
 
-    def push(self, samples):
+        self.manual = False
+        self.release_blocks = 0
+        self.lockout = False
+
+    def push(self, samples, held=False, hold_only=False):
         x = np.asarray(samples, dtype=np.float32).reshape(-1)
         if self.resampler:
             x = self.resampler.resample_chunk(x)
@@ -151,7 +171,24 @@ class Segmenter:
         res = []
         while len(self.buffer) >= BLOCK:
             block, self.buffer = self.buffer[:BLOCK].copy(), self.buffer[BLOCK:]
+            if self.lockout:
+                if not held:
+                    self.lockout = False
+                continue
+            if held and not self.manual:
+                # An explicit turn takes priority over unfinished ambient speech.
+                self.manual = True
+                self.reject_until_quiet = False
+                self.voice = [] if hold_only else list(self.waiting)[-5:]
+                self.waiting.clear()
+                self.active = True
+                self.positive = self.quiet = self.voice_count = 0
+                self.chunk_index += 1
+                self.next_partial = 22
+                res.append(("start", self.chunk_index, None))
             level = float(np.max(np.abs(block)))
+            if hold_only and not self.manual:
+                continue
             detect = np.clip(block * min(12, 0.42 / max(level, 0.012)), -1, 1)
             p = (
                 self.vad.process_samples(detect.tolist())
@@ -159,6 +196,28 @@ class Segmenter:
                 else self.vad.process_samples(block.tolist())
             )
             speech = p > 0.40 and level > 0.0005
+            if self.manual:
+                self.voice.append(block)
+                self.voice_count += int(speech)
+                self.release_blocks = 0 if held else self.release_blocks + 1
+                if len(self.voice) >= 900:
+                    self.lockout = held
+                    res.append(("overlong", self.chunk_index, None))
+                elif self.release_blocks >= 5:
+                    if self.voice_count >= 2:
+                        res.append(("final", self.chunk_index, np.concatenate(self.voice)))
+                    else:
+                        res.append(("noise", self.chunk_index, None))
+                else:
+                    if len(self.voice) >= self.next_partial and self.voice_count >= 3:
+                        self.next_partial += 25
+                        res.append(("partial", self.chunk_index, np.concatenate(self.voice)))
+                    continue
+                self.voice.clear()
+                self.manual = self.active = False
+                self.positive = self.quiet = self.release_blocks = 0
+                self.vad.reset()
+                continue
             self.sample_id += 1
             if self.reject_until_quiet:
                 self.quiet = 0 if speech else self.quiet + 1
@@ -283,7 +342,7 @@ def open_input(device):
     try:
         index, rate, channels, name = microphone(device)
         stream = sd.InputStream(
-            device=index, samplerate=rate, channels=channels, dtype="float32", blocksize=0, latency="low"
+            device=index, samplerate=rate, channels=channels, dtype="float32", blocksize=0, latency=0.10
         )
         return stream, rate, channels, name
     except (RuntimeError, sd.PortAudioError) as original:
@@ -321,6 +380,8 @@ class Listening:
         self.queue = queue.PriorityQueue()
         self.latest_final = 0
         self.count = 0
+        self.hold_only = False
+        self.shortcuts = False
 
     def start(self):
         self.reader = threading.Thread(target=self._read, daemon=True, name="Kite microphone")
@@ -380,24 +441,43 @@ class Listening:
                 self.stop()
 
     def _read(self):
+        import ctypes
+
         import sounddevice as sd
+
+        from . import windows as win
+
+        reserved = False
 
         try:
             self.notify("loading", "Preparing English speech…")
             if self.cancelled.is_set():
                 return
+            if self.shortcuts:
+                reserved = bool(win.U.RegisterHotKey(None, 61, 0x4000, win.wc.VK_F9))
+                if self.hold_only and not reserved:
+                    self.notify("fault", "F9 is in use by another app. Choose hands-free in settings.")
+                    return
+            message = win.w.MSG()
             source, sr, ch, name = open_input(self.device)
             last_meter = 0.0
             array = MicArray()
             segment = Segmenter(sr, self.pause_ms)
             with source as stream:
                 self.notify("open", (name, sr, ch))
+                if self.shortcuts:
+                    self.notify("shortcut", reserved)
                 self.decoder = threading.Thread(target=self._decode, daemon=True, name="Kite transcripts")
                 self.decoder.start()
                 while not self.cancelled.is_set():
                     raw, overflow = stream.read(max(128, sr // 50))
                     if self.cancelled.is_set():
                         return
+                    held = False
+                    if reserved:
+                        while win.U.PeekMessageW(ctypes.byref(message), None, 0x312, 0x312, 1):
+                            pass
+                        held = win.down(win.wc.VK_F9)
                     x = array.mono(raw, segment.active)
                     if overflow:
                         segment.reset()
@@ -409,7 +489,7 @@ class Listening:
                     if now - last_meter > 0.055:
                         self.notify("level", min(1.0, float(np.sqrt(np.mean(x * x))) ** 0.5 * 2.35))
                         last_meter = now
-                    self.process(segment.push(x))
+                    self.process(segment.push(x, held, self.hold_only))
         except Exception as e:
             if not self.cancelled.is_set():
                 detail = (
@@ -419,4 +499,6 @@ class Listening:
                     "fault", "Microphone unavailable. " + detail + " Try another input in settings."
                 )
         finally:
+            if reserved:
+                win.U.UnregisterHotKey(None, 61)
             self.stop()

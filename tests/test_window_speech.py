@@ -29,7 +29,9 @@ CASES = [
 
 @pytest.fixture(scope="module")
 def recognizer():
-    assert (ROOT / "whisper/model.bin").exists(), "Run Setup.cmd first."
+    assert any((ROOT / d / "model.bin").exists() for d in ("whisper-turbo", "whisper")), (
+        "Run Setup.cmd first."
+    )
     ear = Ear()
     ear.load()
     return ear

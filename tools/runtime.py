@@ -14,23 +14,36 @@ import requests
 
 ROOT = Path(__file__).resolve().parents[1] / ".runtime"
 QWEN = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/"
-WHISPER = "https://huggingface.co/Systran/faster-whisper-medium.en/resolve/a29b04bd15381511a9af671baec01072039215e3/"
+WHISPER = "https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/"
 PIPER = "https://huggingface.co/rhasspy/piper-voices/resolve/6992629d6fdfcf57cbf19cae34e747a532a390f6/en/en_US/lessac/medium/"
 LLAMA = "https://github.com/ggml-org/llama.cpp/releases/download/b13726/"
 MODELS = [
     ("Qwen3.5-4B-Q4_K_M.gguf", QWEN, "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"),
     ("mmproj-F16.gguf", QWEN, "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864"),
-    ("whisper/config.json", WHISPER, "4a1848ebabe7938d9797c15a2e8e4ce1d36e6fd4a43d096ae5955257c67c7962"),
-    ("whisper/model.bin", WHISPER, "11b220779aea4c6f3ce9d2549c8a95ea869ed84066864b999531ef53e594fe5b"),
     (
-        "whisper/vocabulary.txt",
+        "whisper-turbo/config.json",
         WHISPER,
-        "ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf",
+        "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e",
     ),
     (
-        "whisper/tokenizer.json",
+        "whisper-turbo/model.bin",
         WHISPER,
-        "929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df",
+        "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da",
+    ),
+    (
+        "whisper-turbo/tokenizer.json",
+        WHISPER,
+        "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
+    ),
+    (
+        "whisper-turbo/preprocessor_config.json",
+        WHISPER,
+        "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+    ),
+    (
+        "whisper-turbo/vocabulary.json",
+        WHISPER,
+        "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
     ),
     (
         "en_US-lessac-medium.onnx",
