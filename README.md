@@ -38,12 +38,12 @@ Kite checks for explicit commands before using OCR or Qwen. Visual plans require
 
 Setup needs the internet. At runtime the model server binds to the loopback address with a fresh session credential and no built-in tools. The app processes preview frames and audio in memory. Preferences and downloaded files stay in the ignored `.runtime` directory. Other applications can save or transmit what you type into them.
 
-The RAM display adds resident memory for Kite and its local model processes. It does not include GPU memory. Vision starts on demand and can unload after each response. With speakers, Kite suppresses recognition during its own speech and resumes automatically. Use the headphones option to interrupt speech by talking.
+The RAM display adds resident memory for Kite and its local model processes. It excludes GPU memory. Vision starts on demand and can unload after each response. With speakers, Kite compares incoming sound with its own recent playback to filter echo. The microphone stays active across turns. If the room is noisy or the voice talks over you, try headphones, increase the pause setting, or mute spoken replies.
 
 ## Components
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) and [Qwen3.5 4B GGUF](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) handle visual reasoning.
-- [faster-whisper](https://github.com/SYSTRAN/faster-whisper) with [Whisper medium.en](https://huggingface.co/Systran/faster-whisper-medium.en) and Silero VAD handle English speech.
+- [Whisper medium.en](https://huggingface.co/Systran/faster-whisper-medium.en) and Silero VAD handle English speech. [OpenAI's Whisper code and weights](https://github.com/openai/whisper#license) and [SYSTRAN's faster-whisper implementation](https://github.com/SYSTRAN/faster-whisper/blob/master/LICENSE) are MIT licensed. Kite runs speech recognition locally.
 - [Piper](https://github.com/OHF-Voice/piper1-gpl) and the [Lessac English voice](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/medium) speak replies.
 - PySide6 draws the Windows UI and companion. Windows UI Automation and local OCR identify controls.
 
