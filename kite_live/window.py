@@ -542,7 +542,7 @@ class Panel(QWidget):
             )
         else:
             mode, heading, hint = "ready", "Ready when you are", "Speak or type a request"
-        self.sky.live = live
+        self.sky.live = bool(live and s.mic)
         self.buddy.pose(mode)
         self.mini.buddy.pose(mode)
         shorten(self.state, heading, 157 if live else 232)
@@ -582,6 +582,30 @@ class Panel(QWidget):
         elif tag == "voice":
             behind_button(self.listen, value)
             behind_button(self.mini.mic, value, True)
+            if (
+                value
+                and not (s.pending or s.draft or s.busy)
+                and self.result
+                and self.result.heading
+                in (
+                    "Voice stopped",
+                    "Couldn’t start voice",
+                    "Stopped",
+                    "Microphone paused",
+                    "Connecting microphone",
+                )
+            ):
+                self.last_heard = ""
+                if s.mic:
+                    self.show_reply(Reply("Microphone connected", s.mic))
+                else:
+                    self.show_reply(Reply("Connecting microphone", "Waiting for audio from Windows."))
+            elif (
+                not value
+                and self.result
+                and self.result.heading in ("Microphone connected", "Connecting microphone")
+            ):
+                self.show_reply(Reply("Microphone paused", "Choose Listen to start again."))
             self.refresh_pose()
         elif tag == "meter":
             self.sky.pulse(value)

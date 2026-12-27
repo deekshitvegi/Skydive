@@ -10,10 +10,13 @@ import re
 import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 from . import language
 from .paths import DATA, gpu_memory, private_env
+from .windows_audio import apartment, open_stream
+from .windows_audio import inputs as inputs
 
 RATE = 16000
 F9 = 0x78
@@ -55,72 +58,6 @@ def terms(context, custom):
     return ", ".join(result)
 
 
-def inputs():
-    import sounddevice as sd
-
-    devices = []
-    for i, info in enumerate(sd.query_devices()):
-        api = sd.query_hostapis(info["hostapi"])
-        if info["max_input_channels"] and api["name"] == "Windows WASAPI":
-            devices.append((i, info["name"], i == api["default_input_device"]))
-    return sorted(devices, key=lambda d: not d[2])
-
-
-def device_info(device):
-    import sounddevice as sd
-
-    candidates = inputs()
-    if device:
-        chosen = next((item for item in candidates if item[1] == device), None)
-        if not chosen:
-            raise RuntimeError("That microphone is disconnected. Select a different one in settings.")
-        index = chosen[0]
-    else:
-        index = candidates[0][0] if candidates else sd.default.device[0]
-    dev = sd.query_devices(index, "input")
-    return (
-        index,
-        int(dev["default_samplerate"]),
-        int(dev["max_input_channels"]),
-        dev["name"],
-    )
-
-
-def open_stream(device, callback):
-    import sounddevice as sd
-
-    index, rate, count, name = device_info(device)
-    for channels in dict.fromkeys([count, 1, min(count, 2)]):
-        if channels < 1:
-            continue
-        try:
-            sd.check_input_settings(device=index, samplerate=rate, channels=channels, dtype="float32")
-            stream = sd.InputStream(
-                device=index,
-                samplerate=rate,
-                channels=channels,
-                dtype="float32",
-                blocksize=0,
-                latency=0.1,
-                callback=callback,
-            )
-            return stream, name, rate, channels
-        except sd.PortAudioError:
-            continue
-    if sd.query_hostapis(sd.query_devices(index)["hostapi"])["name"] == "Windows WASAPI":
-        stream = sd.InputStream(
-            device=index,
-            samplerate=rate,
-            channels=1,
-            dtype="float32",
-            extra_settings=sd.WasapiSettings(auto_convert=True),
-            latency=0.10,
-            callback=callback,
-        )
-        return stream, name, rate, 1
-    raise RuntimeError("Windows could not start this microphone.")
-
-
 class VoiceTurns:
     def __init__(self, rate, pause_ms, manual_only=False):
         import numpy as np
@@ -158,6 +95,13 @@ class VoiceTurns:
         if self.convert:
             self.convert.clear()
         self.wait_release = True
+
+    def close(self):
+        # Release the native resampler before waiting for the decoder or a driver.
+        self.convert = None
+        self.parts.clear()
+        self.pre.clear()
+        self.pending = None
 
     def mono(self, block):
         import numpy as np
@@ -442,11 +386,9 @@ class Playback:
         import numpy as np
 
         if self.voice == "Windows":
-            import pythoncom
             from win32com.client import Dispatch
 
             if self.sapi is None:
-                pythoncom.CoInitialize()
                 self.sapi = Dispatch("SAPI.SpVoice")
             stream = Dispatch("SAPI.SpMemoryStream")
             stream.Format.Type = 18
@@ -478,6 +420,16 @@ class Playback:
             yield chunk.audio_float_array.astype("float32"), chunk.sample_rate
 
     def _run(self):
+        try:
+            with apartment(sta=True):
+                try:
+                    self._play()
+                finally:
+                    self.sapi = None
+        except Exception:
+            self.emit("speaker_error", "Windows audio output is unavailable.")
+
+    def _play(self):
         import numpy as np
         import sounddevice as sd
         import soxr
@@ -619,11 +571,14 @@ class Listener:
             if self.settings["hold"] and not f9:
                 raise RuntimeError("F9 is busy. Switch to hands-free mode.")
             msg = win.wt.MSG()
-            stream, name, rate, ch = open_stream(self.settings["mic"], self.audio_callback)
-            slicer = VoiceTurns(rate, self.settings["pause"], self.settings["hold"])
-            last_meter = 0.0
-            last_audio = time.monotonic()
-            with stream:
+            with (
+                open_stream(self.settings["mic"], self.audio_callback, self.quit) as (name, rate, ch),
+                closing(VoiceTurns(rate, self.settings["pause"], self.settings["hold"])) as slicer,
+            ):
+                last_meter = 0.0
+                last_audio = time.monotonic()
+                if self.quit.is_set():
+                    return
                 self.emit("mic", (name, rate, ch, f9))
                 decoder = threading.Thread(target=self.decode, daemon=True, name="Speech decoding")
                 decoder.start()
@@ -662,9 +617,15 @@ class Listener:
                         )
                         last_meter = at
                     self.submit(slicer.push(x, held))
+        except RuntimeError as e:
+            if not self.quit.is_set():
+                self.emit("fault", str(e))
         except Exception as e:
             if not self.quit.is_set():
-                self.emit("fault", "Microphone unavailable. " + str(e)[:145])
+                self.emit(
+                    "fault",
+                    f"Couldn’t start voice. Check Settings → Voice and retry. ({type(e).__name__})",
+                )
         finally:
             self.quit.set()
             if f9:
@@ -679,6 +640,15 @@ def worker(options, commands, events):
     def emit(tag, value=None):
         events.put((tag, value))
 
+    # Initialize PortAudio once on the process main thread before either
+    # audio worker runs. Both workers also initialize COM on their own thread.
+    try:
+        import sounddevice as sd
+
+        sd.query_hostapis()
+    except Exception:
+        emit("fault", "Windows audio could not start. Check the device in Settings → Voice.")
+        return
     player = Playback(emit, options["voice"])
     listener = None
     capture = None
@@ -708,7 +678,7 @@ def worker(options, commands, events):
         # Let PortAudio and the streaming resampler release their native buffers
         # before interpreter shutdown. The parent has a separate hard stop.
         if capture is not None:
-            capture.join(0.6)
+            capture.join(0.85)
         player.thread.join(0.2)
 
 
@@ -771,7 +741,7 @@ class Voice:
             return
 
         def finish():
-            child.join(1.0)
+            child.join(1.4)
             if child.is_alive():
                 child.terminate()
                 child.join(2)
