@@ -1,6 +1,6 @@
 """Settings are explicit. Only the Listen control can start a microphone."""
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -18,8 +18,6 @@ from .paths import ART
 
 
 class Preferences(QDialog):
-    preview_voice = Signal(str)
-
     def __init__(self, parent, current):
         super().__init__(parent)
         self.setWindowTitle("Kite settings")

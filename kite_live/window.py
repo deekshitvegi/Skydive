@@ -63,6 +63,7 @@ class Panel(QWidget):
         self.prefs_open = False
         self.result = None
         self.closed = False
+        self.on_top = False
         self.mark = None
         self.model_time = 0.0
         self.last_action = 0.0
@@ -287,6 +288,7 @@ class Panel(QWidget):
     def expand(self):
         self.compact_mode = False
         self.showNormal()
+        self.refresh_pose()
         self.mini.hide()
         self.raise_()
         self.activateWindow()
@@ -480,6 +482,27 @@ class Panel(QWidget):
     def refresh_pose(self):
         s = self.session
         live = s.voice.listening
+        # Keep follow-up questions and the mic controls reachable, without
+        # activating Kite or stealing keyboard focus from an editor.
+        wanted = bool(live or s.pending or s.draft)
+        if (
+            wanted != self.on_top
+            and not self.testAttribute(Qt.WA_DontShowOnScreen)
+            and self.isVisible()
+        ):
+            try:
+                win.gui.SetWindowPos(
+                    int(self.winId()),
+                    win.const.HWND_TOPMOST if wanted else win.const.HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    win.const.SWP_NOMOVE | win.const.SWP_NOSIZE | win.const.SWP_NOACTIVATE,
+                )
+                self.on_top = wanted
+            except Exception:
+                pass
         if s.recording:
             mode, heading, hint = "listen", "Listening…", "Finish the phrase naturally"
         elif s.busy:
@@ -517,7 +540,7 @@ class Panel(QWidget):
         self.sky.live = live
         self.buddy.pose(mode)
         self.mini.buddy.pose(mode)
-        shorten(self.state, heading, 232)
+        shorten(self.state, heading, 157 if live else 232)
         shorten(self.hint, hint, 232)
         self.hint.setToolTip(s.mic or hint)
         self.sky.update()

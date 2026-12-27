@@ -102,8 +102,11 @@ QMenu::separator {height:1px;background:#e0e7f3;margin:5px;}
 QDialog {background:#f7faff;}
 QComboBox,QLineEdit#prefs {background:white; border:1px solid #ccd8eb;padding:6px 9px;border-radius:8px;min-height:21px; font-size:14px;}
 QComboBox QAbstractItemView {background:white;outline:0;selection-background-color:#244fc9;selection-color:white;}
+QComboBox::drop-down {border:0; width:28px; background:transparent;}
 QCheckBox {spacing:8px;}
-QCheckBox::indicator {width:17px;height:17px;}
+QCheckBox::indicator {width:16px;height:16px; border:1px solid #9eb3d2; border-radius:5px; background:white;}
+QCheckBox::indicator:checked {background:#2552ce; border:1px solid #2552ce; image:url(@check@);}
+QCheckBox::indicator:hover {border:1px solid #2552ce;}
 QPushButton#pet {padding:0px; border:1px solid #d1def0; border-radius:14px;background:white;}
 QPushButton#pet:checked {border:2px solid #3464dc;background:#e5efff;}
 QPushButton#pet:hover {background:#eaf3ff;}
@@ -111,7 +114,7 @@ QTextBrowser {background:transparent;border:0;padding:0;}
 QScrollBar:vertical {width:6px;background:transparent;}
 QScrollBar::handle:vertical {min-height:15px;background:#c4d2e9;border-radius:3px;}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
-"""
+""".replace("@check@", (ART / "check.svg").as_posix())
 
 
 def row(parent=None, margin=0, gap=6):
