@@ -4,6 +4,10 @@
 
 Select **Listen** once. Kite opens the microphone at its native rate, follows the active application and keeps a short buffer so it can include the beginning of a phrase. On multichannel laptop arrays it chooses a channel with usable signal. Speech detection runs on 16 kHz mono audio. If the input stream overflows, Kite discards the incomplete turn.
 
+The Windows audio library is initialized before the capture and playback threads start. Each worker also sets up its own Windows audio context. This prevents a startup failure seen when the playback worker loaded the library before the microphone worker. The earlier version could open an input and still fail when it started the stream with PortAudio error `-9999`.
+
+Kite waits for input frames before showing the live meter. It can retry another channel arrangement on the same microphone. A compatibility fallback requires a single matching device name and channel count. If an explicitly selected microphone is disconnected, Kite asks you to choose an input.
+
 While the microphone is on, a local recognition worker can show partial words on a supported GPU. Only final transcripts reach the action worker. The default pause is approximately 670 ms. In a noisy room, select a longer pause or hold **F9** through the whole instruction, then release it. If another program owns F9, hands-free listening is still available. A new speech turn can interrupt Kite’s spoken reply.
 
 The recognizer uses English, app-specific terms and the optional names you enter in **Settings → Voice**. For short uncertain requests it can decode the same sound again with different hints. A recovery that proposes a different action needs review. A partial transcript, an unclear “yes” or the words “let’s go there” cannot authorize a click. List any unusual names in Settings without adding private information.

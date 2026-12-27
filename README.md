@@ -73,4 +73,10 @@ After setup, install the test tools and run the isolated tests.
 
 Use `--models` for generated English audio tests. Use `--desktop` to open a temporary Chrome profile and the Postcard test window. Desktop tests can change focus and should be run on an idle Windows session. They should never be pointed at a personal browser profile.
 
+The default tests use simulated inputs. To diagnose a microphone startup problem on Windows, close Kite and run this optional check. It opens the default input, counts frames and tests Listen, Pause, resume and Stop. The app test replaces microphone samples with silence before recognition. Neither check saves audio.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -qs --microphone --models tests/test_microphone_hardware.py
+```
+
 When reporting a problem, include the app, what you said, what Kite displayed and the result. Please leave out private recordings, credentials and screenshots containing personal information.
