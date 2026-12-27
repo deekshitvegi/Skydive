@@ -151,7 +151,8 @@ def test_unclear_voice_cannot_select_a_link(phrase, panel, monkeypatch):
     w.on_audio(w.voice.serial, "final", (1, phrase, True, 0.12))
     assert w.phase == "idle"
     assert w.pending is None and w.pending_window is None
-    assert w.stage.text() == "Please repeat"
+    assert w.stage.text() == "Check the words"
+    assert w.edit_last.isVisible()
     assert not w.yes.isVisible()
     assert "No action taken" in w.details.toPlainText()
 
@@ -209,3 +210,91 @@ def test_review_every_plan_stays_opt_in(panel, monkeypatch):
     assert "Minimize Codex" in w.details.toPlainText()
     w.cancel_action()
     assert w.pending_window is None and not calls
+
+
+def test_screenshot_transcript_resolves_before_window_lookup(panel, monkeypatch):
+    calls = []
+    monkeypatch.setattr(panel, "launch", lambda *a: calls.append(a))
+    monkeypatch.setattr(panel, "ask_to_repeat", lambda *a: pytest.fail("Recognized command was rejected"))
+    panel.on_audio(panel.voice.serial, "final", (1, "Come on, open Google Chrome.", True, 0.23, ""))
+    assert calls == [("chrome", "")]
+    assert panel.last_heard == "Come on, open Google Chrome."
+    assert panel.edit_last.isVisible()
+    panel.mute()
+    assert not panel.last_heard and not panel.edit_last.isVisible()
+
+
+def test_edit_words_never_overwrites_draft(panel, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QLineEdit
+
+    panel.entry.setText("My unsent draft")
+    calls = []
+    monkeypatch.setattr(panel, "launch", lambda *a: calls.append(a))
+    panel.on_audio(
+        panel.voice.serial, "final", (4, "I set open Google Chrome.", False, 0.41, "Open Google Chrome")
+    )
+    assert not calls and panel.alternate == "Open Google Chrome"
+
+    def correct():
+        panel.editor.findChild(QLineEdit).setText("Open Chrome")
+        panel.editor.accept()
+
+    QTimer.singleShot(30, correct)
+    panel.correct_words()
+    assert calls == [("chrome", "")]
+    assert panel.entry.text() == "My unsent draft"
+
+
+def test_incomplete_launch_joins_next_phrase(panel, monkeypatch):
+    calls = []
+    monkeypatch.setattr(panel, "launch", lambda *a: calls.append(a))
+    panel.on_audio(panel.voice.serial, "final", (3, "Come on, open Google.", True, 0.2, ""))
+    assert not calls
+    panel.on_audio(panel.voice.serial, "final", (4, "Chrome.", True, 0.23, ""))
+    assert calls == [("chrome", "")]
+
+
+def test_focus_can_settle_on_the_next_windows_message(panel, monkeypatch):
+    from PySide6.QtTest import QTest
+
+    from kite import apps
+
+    w = panel
+    target = SimpleNamespace(hwnd=7654)
+    w.launch_key = "chrome"
+    w.phase = "launching"
+    w.active_voice = False
+    w.arm()
+    changes = []
+    monkeypatch.setattr(apps, "is_app", lambda name, t: name == "chrome")
+    monkeypatch.setattr(apps, "activate", lambda t: changes.append(t))
+    monkeypatch.setattr(apps.native, "valid", lambda t, allow: True)
+    monkeypatch.setattr(apps.gui, "GetForegroundWindow", lambda: 4321)
+    monkeypatch.setattr(w, "connect_app", lambda title, t: setattr(w, "target", t))
+    w.on_event(w.epoch, w.turn, "launch", ("Browser", target, ""))
+    QTest.qWait(45)
+    assert not w.target
+    monkeypatch.setattr(apps.gui, "GetForegroundWindow", lambda: 7654)
+    QTest.qWait(110)
+    assert len(changes) == 1 and w.target == target
+    assert w.stage.text() == "Connected"
+
+
+def test_no_launch_after_cancel_during_focus_switch(panel, monkeypatch):
+    from PySide6.QtTest import QTest
+
+    from kite import apps
+
+    w = panel
+    w.launch_key = "chrome"
+    w.phase = "launching"
+    w.arm()
+    t = SimpleNamespace(hwnd=51)
+    monkeypatch.setattr(apps, "is_app", lambda *args: True)
+    monkeypatch.setattr(apps, "activate", lambda t: False)
+    monkeypatch.setattr(w, "connect_app", lambda *args: pytest.fail("stale target"))
+    w.on_event(w.epoch, w.turn, "launch", ("Browser", t, "click Search"))
+    w.stop_all()
+    QTest.qWait(100)
+    assert not w.target and w.phase == "idle"
