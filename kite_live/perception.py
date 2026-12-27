@@ -170,6 +170,8 @@ class LocalModel:
             return json.load(res)
 
     def start(self, guard):
+        if not all((DATA / f).is_file() for f in ("Qwen3.5-4B-Q4_K_M.gguf", "mmproj-F16.gguf")):
+            raise Blocked("Vision isn’t installed. Run Setup.cmd to enable screen questions.")
         free = gpu_memory()
         options = [
             DATA / "cuda" / "llama-server.exe",

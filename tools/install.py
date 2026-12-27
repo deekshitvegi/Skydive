@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -66,29 +67,86 @@ def install(archive):
         for member in z.infolist():
             f = Path(member.filename).name
             if f == "llama-server.exe" or f.endswith(".dll") or f.lower().startswith("license"):
-                with z.open(member) as origin, (archive.parent / f).open("wb") as out:
+                target = archive.parent / f
+                temp = target.with_suffix(target.suffix + ".installing")
+                with z.open(member) as origin, temp.open("wb") as out:
                     shutil.copyfileobj(origin, out)
+                temp.replace(target)
+
+
+def cuda_runtime(verify):
+    """Share the same NVIDIA runtime between CTranslate2 and llama.cpp."""
+    if not verify:
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "nvidia-cudnn-cu12==9.5.1.17",
+                "nvidia-cublas-cu12==12.4.5.8",
+                "nvidia-cuda-runtime-cu12==12.4.127",
+            ],
+            check=True,
+        )
+    root = Path(sys.prefix) / "Lib/site-packages/nvidia"
+    if not (root / "cudnn/bin/cudnn64_9.dll").is_file():
+        raise ValueError("Missing NVIDIA cuDNN runtime.")
+    folder = ROOT / "cuda"
+    folder.mkdir(parents=True, exist_ok=True)
+    for package, name in (
+        ("cublas", "cublas64_12.dll"),
+        ("cublas", "cublasLt64_12.dll"),
+        ("cuda_runtime", "cudart64_12.dll"),
+    ):
+        source = root / package / "bin" / name
+        target = folder / name
+        if target.is_file() and (source.samefile(target) or digest(source) == digest(target)):
+            continue
+        if verify:
+            raise ValueError("Missing or incorrect " + name)
+        temp = target.with_suffix(".installing")
+        temp.unlink(missing_ok=True)
+        try:
+            os.link(source, temp)
+        except OSError:
+            shutil.copyfile(source, temp)
+        temp.replace(target)
+
+
+def selected_files(manifest, use_gpu, vision):
+    for item in manifest:
+        path = item["file"]
+        if path.startswith("cuda/") and not use_gpu:
+            continue
+        if not vision and path.endswith((".gguf", ".zip")):
+            continue
+        yield item
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--verify", action="store_true")
+    ap.add_argument(
+        "--no-vision",
+        action="store_true",
+        help="Skip the optional vision model and model server downloads.",
+    )
     ap.add_argument("--device", choices=("cpu", "auto", "cuda"), default="auto")
     args = ap.parse_args()
     use_gpu = args.device == "cuda" or (
         args.device == "auto" and shutil.which("nvidia-smi") is not None
     )
-    if use_gpu and not args.verify:
-        subprocess.run(
-            [sys.executable, "-m", "pip", "install", "--no-deps", "nvidia-cudnn-cu12==9.5.1.17"],
-            check=True,
-        )
+    if use_gpu:
+        cuda_runtime(args.verify)
     manifest = json.loads((HERE / "files.json").read_text(encoding="utf8"))
-    selected = [x for x in manifest if use_gpu or not x["file"].startswith("cuda/")]
+    selected = list(selected_files(manifest, use_gpu, not args.no_vision))
     with ThreadPoolExecutor(3) as pool:
         for path in pool.map(lambda item: get(item, args.verify), selected):
             if not args.verify and path.suffix == ".zip":
                 install(path)
+            if path.suffix == ".zip" and not (path.parent / "llama-server.exe").is_file():
+                raise ValueError("Missing model server. Run Setup.cmd again.")
     print("Kite files verified.")
 
 
