@@ -164,3 +164,12 @@ def test_screen_result_answer_uses_no_model():
     assert direct_answer("What is the result on the display?", app) == "Display is 48"
     assert direct_answer("How did I get that result?", app) == ""
     assert direct_answer("What is on the display?", []) == ""
+
+
+@pytest.mark.parametrize("phrase", ["Click, green.", "Click. Green.", "Click: Green", "Click Green."])
+def test_preserve_direct_route_with_spoken_punctuation(phrase):
+    assert parse(phrase, NODES, SIZE).steps[0].node.label == "Green"
+
+
+def test_literal_commas_remain():
+    assert parse('Type, "Yes, click, here."', NODES, SIZE).steps[0].value == "Yes, click, here."

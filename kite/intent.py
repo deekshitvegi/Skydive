@@ -229,6 +229,14 @@ def split(text):
     pieces = []
     for s in sections:
         s = strip_request(s.strip(" \t,.!?;"))
+        # Short spoken commands often acquire a comma after the verb. The
+        # literal placeholders stay masked while we normalize that punctuation.
+        s = re.sub(
+            r"^(click|tap|type|press|choose|write|scroll|select|enter|move|point)[,.:!]\s+",
+            r"\1 ",
+            s,
+            flags=re.I,
+        )
         if not s or s.lower() in ("and", "then", "and then", "please"):
             continue
         s = re.sub(

@@ -884,6 +884,7 @@ class Live(QWidget):
         if not key and not raw.strip():
             return
         if key in ("stop listening", "mute microphone", "pause listening", "pause mic"):
+            self.cancel_action(False)
             self.mute()
             self.set_state("Microphone off", "Select Listen to start again.")
             return

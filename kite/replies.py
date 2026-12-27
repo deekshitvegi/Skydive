@@ -84,6 +84,7 @@ class Echo:
         self.history = np.zeros(4096, dtype=np.float32)
         self.spoken = ""
         self.updated = -100.0
+        self.recent_mic = np.empty(0, dtype=np.float32)
         self.hold = 0
 
     def push(self, x, rate):
@@ -93,20 +94,31 @@ class Echo:
 
     def filter(self, x, rate):
         if time.monotonic() - self.updated > 0.4:
+            self.recent_mic = np.empty(0, dtype=np.float32)
+            self.hold = 0
             return x
         y = soxr.resample(np.ascontiguousarray(x), rate, 8000, quality="LQ")
         y -= np.mean(y)
         history = self.history
         if len(y) > len(history) or len(y) < 24:
             return x
+        # A short voiced vowel may correlate with any unrelated reply. Require
+        # a strong match or sustained agreement over roughly 100 ms.
+        self.recent_mic = np.concatenate((self.recent_mic, y))[-800:]
         energy = y @ y
         if energy < 1e-6:
             return x
         sq = np.cumsum(np.concatenate(([0.0], history**2)))
         denom = np.sqrt(np.maximum(1e-10, (sq[len(y) :] - sq[: -len(y)]) * energy))
         correlation = np.max(np.abs(np.correlate(history, y)) / denom)
-        if correlation > 0.52:
-            self.hold = 3
+        sustained = 0.0
+        past = self.recent_mic
+        if correlation > 0.38 and len(past) >= 640:
+            dist = sq[len(past) :] - sq[: -len(past)]
+            norm = np.sqrt(np.maximum(1e-9, dist * (past @ past)))
+            sustained = np.max(np.abs(np.correlate(history, past)) / norm)
+        if correlation > 0.86 or sustained > 0.54:
+            self.hold = 2
         if self.hold:
             self.hold -= 1
             return np.zeros_like(x)
