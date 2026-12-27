@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from kite.mascots import NAMES, pixmap
+from kite.mascots import NAMES, pixmap  # noqa: E402
 
 
 def windows_icon(path, name):
