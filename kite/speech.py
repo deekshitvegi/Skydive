@@ -215,14 +215,10 @@ def inputs():
         host = sd.query_hostapis(dev["hostapi"])["name"]
         if dev["max_input_channels"] and host == "Windows WASAPI":
             rows.append((index, dev["name"]))
-    rows.sort(
-        key=lambda item: (
-            0
-            if item[0]
-            == sd.query_hostapis(sd.query_devices(kind="input")["hostapi"])["default_input_device"]
-            else 1
-        )
-    )
+    defaults = {
+        api["default_input_device"] for api in sd.query_hostapis() if api["name"] == "Windows WASAPI"
+    }
+    rows.sort(key=lambda item: item[0] not in defaults)
     return rows
 
 
@@ -240,13 +236,71 @@ def microphone(device):
             pass
     dev = sd.query_devices(idx, "input")
     rate = int(dev["default_samplerate"])
-    for channels in dict.fromkeys([1, min(2, dev["max_input_channels"])]):
+    # Many laptop microphone arrays accept only their full native layout in
+    # shared WASAPI mode. Probe the actual count before standard layouts.
+    native = int(dev["max_input_channels"])
+    for channels in dict.fromkeys([native, 1, min(2, native)]):
+        if channels < 1:
+            continue
         try:
             sd.check_input_settings(device=idx, samplerate=rate, channels=channels, dtype="float32")
             return idx, rate, channels, dev["name"]
         except sd.PortAudioError:
             continue
-    raise RuntimeError("No compatible microphone format.")
+    raise RuntimeError(f"No compatible input format for {dev['name']} at {rate} Hz, {native} channels.")
+
+
+class MicArray:
+    """Pick a live input channel, keeping the same channel throughout an utterance."""
+
+    def __init__(self):
+        self.energy = None
+        self.channel = None
+
+    def mono(self, block, speaking):
+        if block.shape[1] == 1:
+            return block[:, 0]
+        energy = np.mean(np.square(block), axis=0)
+        self.energy = energy if self.energy is None else self.energy * 0.75 + energy * 0.25
+        best = int(np.argmax(self.energy))
+        if (
+            self.channel is None
+            or (not speaking and self.energy[best] > 1.8 * self.energy[self.channel])
+            or (energy[self.channel] < 1e-11 and energy[best] > 1e-7)
+        ):
+            self.channel = best
+        return np.ascontiguousarray(block[:, self.channel])
+
+
+def open_input(device):
+    import sounddevice as sd
+
+    try:
+        index, rate, channels, name = microphone(device)
+        stream = sd.InputStream(
+            device=index, samplerate=rate, channels=channels, dtype="float32", blocksize=0, latency="low"
+        )
+        return stream, rate, channels, name
+    except (RuntimeError, sd.PortAudioError) as original:
+        # Do not change microphones. Retry the same endpoint with Windows mixing.
+        if device is None:
+            devices = inputs()
+            if not devices:
+                raise original
+            device = devices[0][0]
+        info = sd.query_devices(device, "input")
+        if sd.query_hostapis(info["hostapi"])["name"] != "Windows WASAPI":
+            raise original
+        rate = int(info["default_samplerate"])
+        stream = sd.InputStream(
+            device=device,
+            samplerate=rate,
+            channels=1,
+            dtype="float32",
+            blocksize=0,
+            extra_settings=sd.WasapiSettings(auto_convert=True),
+        )
+        return stream, rate, 1, info["name"]
 
 
 class Listening:
@@ -327,20 +381,19 @@ class Listening:
             self.notify("loading", "Preparing English speech…")
             if self.cancelled.is_set():
                 return
-            device, sr, ch, name = microphone(self.device)
-            segment = Segmenter(sr, self.pause_ms)
-            self.decoder = threading.Thread(target=self._decode, daemon=True, name="Kite transcripts")
-            self.decoder.start()
+            source, sr, ch, name = open_input(self.device)
             last_meter = 0.0
-            with sd.InputStream(
-                device=device, samplerate=sr, channels=ch, dtype="float32", blocksize=0, latency="low"
-            ) as stream:
-                self.notify("open", (name, sr))
+            array = MicArray()
+            segment = Segmenter(sr, self.pause_ms)
+            with source as stream:
+                self.notify("open", (name, sr, ch))
+                self.decoder = threading.Thread(target=self._decode, daemon=True, name="Kite transcripts")
+                self.decoder.start()
                 while not self.cancelled.is_set():
                     raw, overflow = stream.read(max(128, sr // 50))
                     if self.cancelled.is_set():
                         return
-                    x = raw[:, 0] if ch == 1 else raw[:, np.argmax(np.abs(raw).max(axis=0))]
+                    x = array.mono(raw, segment.active)
                     if overflow:
                         segment.reset()
                         self.notify("drop", "Audio interrupted. Please say that again.")
@@ -354,10 +407,11 @@ class Listening:
                     self.process(segment.push(x))
         except Exception as e:
             if not self.cancelled.is_set():
+                detail = (
+                    str(e)[:155] if isinstance(e, (sd.PortAudioError, RuntimeError)) else type(e).__name__
+                )
                 self.notify(
-                    "fault",
-                    "Could not listen. Check the input device and Windows microphone permissions. "
-                    + type(e).__name__,
+                    "fault", "Microphone unavailable. " + detail + " Try another input in settings."
                 )
         finally:
             self.stop()
