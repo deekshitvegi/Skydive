@@ -1,0 +1,62 @@
+[
+  {
+    "file": "Qwen3.5-4B-Q4_K_M.gguf",
+    "source": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf",
+    "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+  },
+  {
+    "file": "mmproj-F16.gguf",
+    "source": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/mmproj-F16.gguf",
+    "sha256": "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864"
+  },
+  {
+    "file": "whisper-turbo/config.json",
+    "source": "https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/config.json",
+    "sha256": "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e"
+  },
+  {
+    "file": "whisper-turbo/model.bin",
+    "source": "https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/model.bin",
+    "sha256": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"
+  },
+  {
+    "file": "whisper-turbo/tokenizer.json",
+    "source": "https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/tokenizer.json",
+    "sha256": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd"
+  },
+  {
+    "file": "whisper-turbo/preprocessor_config.json",
+    "source": "https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/preprocessor_config.json",
+    "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711"
+  },
+  {
+    "file": "whisper-turbo/vocabulary.json",
+    "source": "https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/vocabulary.json",
+    "sha256": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1"
+  },
+  {
+    "file": "en_US-lessac-medium.onnx",
+    "source": "https://huggingface.co/rhasspy/piper-voices/resolve/6992629d6fdfcf57cbf19cae34e747a532a390f6/en/en_US/lessac/medium/en_US-lessac-medium.onnx",
+    "sha256": "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f"
+  },
+  {
+    "file": "en_US-lessac-medium.onnx.json",
+    "source": "https://huggingface.co/rhasspy/piper-voices/resolve/6992629d6fdfcf57cbf19cae34e747a532a390f6/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json",
+    "sha256": "efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0"
+  },
+  {
+    "file": "runtime/llama-b13726-bin-win-vulkan-x64.zip",
+    "source": "https://github.com/ggml-org/llama.cpp/releases/download/b13726/llama-b13726-bin-win-vulkan-x64.zip",
+    "sha256": "a8850b42cdcea9f407c748c1dad116472f9f862d83491ec6a60a15cc4ca5cac5"
+  },
+  {
+    "file": "cuda/llama-b13726-bin-win-cuda-12.4-x64.zip",
+    "source": "https://github.com/ggml-org/llama.cpp/releases/download/b13726/llama-b13726-bin-win-cuda-12.4-x64.zip",
+    "sha256": "cd9439caa2ff21064eea6804a6337fdd86ed92626435ba5e2627ce287311c473"
+  },
+  {
+    "file": "cuda/cudart-llama-bin-win-cuda-12.4-x64.zip",
+    "source": "https://github.com/ggml-org/llama.cpp/releases/download/b13726/cudart-llama-bin-win-cuda-12.4-x64.zip",
+    "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"
+  }
+]
