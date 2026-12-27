@@ -299,6 +299,16 @@ class Engine:
                 return reply
         if first.verb == "clarify":
             return Reply("Clarify", first.value, edit=request.text)
+        if (
+            request.source == "voice"
+            and first.verb == "key"
+            and not norm(language.simplify(request.text)).startswith("press ")
+        ):
+            return Reply(
+                "No key pressed",
+                "Say “press " + first.value + "” to send that key.",
+                edit="Press " + first.value,
+            )
         if not request.confidence and first.verb not in ("check", "question", "close_tab"):
             return Reply(
                 "Check the words",

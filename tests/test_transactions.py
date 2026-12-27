@@ -174,3 +174,41 @@ def test_shortcut_aliases_and_role_detection():
     assert settings.checked({"voice": "Q", "system": "yes", "words": "x" * 300}) == dict(
         settings.DEFAULT, words="x" * 240
     )
+
+
+def test_bare_tab_never_moves_keyboard_focus(monkeypatch):
+    calls = []
+    monkeypatch.setattr(native_input, "navigate", lambda *a: calls.append(a[1]))
+    e = Engine()
+    assert run(e, Request("Tab.", "voice"), Window()).heading == "No key pressed"
+    assert not calls
+    assert run(e, Request("Press tab.", "voice"), Window()).heading == "Key sent"
+    assert calls == ["tab"]
+
+
+def test_a_brief_mouse_press_delays_input_but_never_bypasses_checks(monkeypatch):
+    keys = iter([True, True, False])
+    monkeypatch.setattr(win, "held", lambda k: next(keys) if k == 1 else False)
+    calls = []
+    native_input.ready(Window(), lambda: calls.append(1), grace=0.3)
+    assert len(calls) == 3
+    monkeypatch.setattr(win, "held", lambda k: k == 16)
+    with pytest.raises(win.Blocked, match="Release"):
+        native_input.ready(Window(), nothing, grace=0.03)
+    monkeypatch.setattr(win, "held", lambda k: k == 119)
+    with pytest.raises(win.Cancelled):
+        native_input.ready(Window(), nothing, grace=0.3)
+
+
+def test_focus_change_during_brief_press_blocks_input(monkeypatch):
+    app = Window()
+
+    def press(k):
+        if k == 1:
+            app.foreground = False
+            return True
+        return False
+
+    monkeypatch.setattr(win, "held", press)
+    with pytest.raises(win.Blocked, match="foreground"):
+        native_input.ready(app, nothing, grace=0.3)

@@ -117,6 +117,10 @@ def speaker(request):
         ("What is on my screen?", "chrome", "question"),
         ("Do not close the current tab.", "chrome", "unknown"),
         ("Cancel.", "chrome", "cancel"),
+        ("Stop.", "chrome", "stop"),
+        ("Pencil.", "chrome", "unknown"),
+        ("No.", "chrome", "cancel"),
+        ("Yes.", "chrome", "yes"),
     ],
 )
 def test_speech_to_intent(decoder, speaker, line, app, kind):

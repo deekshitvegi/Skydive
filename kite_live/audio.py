@@ -32,9 +32,13 @@ SECOND_PASS = "Desktop commands. Exit full screen. Move the mouse. Open a new ta
 def terms(context, custom):
     result = []
     seen = set()
-    for word in (LABELS.get(context, "") + "," + custom + ",Kite,Google Chrome,YouTube,Codex").split(
-        ","
-    ):
+    for word in (
+        "Cancel, stop, pause, "
+        + LABELS.get(context, "")
+        + ","
+        + custom
+        + ",Kite,Google Chrome,YouTube,Codex"
+    ).split(","):
         word = " ".join(word.split())
         if (
             len(word) < 2
@@ -289,10 +293,13 @@ class Decoder:
             return "", False, ""
         x = np.clip(x * min(36, 0.85 / max(0.001, peak)), -1.0, 1.0)
 
-        def run(alt):
+        def run(alt, short=False):
             audio = x
             hints = custom if draft or alt else terms(context, custom)
             prompt = "English dictation." if draft else SECOND_PASS if alt else BASE
+            if short:
+                prompt = "Windows voice commands. Cancel. Stop. Pause. Repeat. Open the app. Click. Type. Scroll."
+                hints = terms(context, custom)
             fragments, _ = self.model.transcribe(
                 audio,
                 language="en",
@@ -329,10 +336,28 @@ class Decoder:
             )
         ):
             return "", False, ""
-        if partial or draft or len(wave) > RATE * 10:
+        if partial or len(wave) > RATE * 10:
             return text, ok, ""
         raw = language.norm(text)
         cmd = language.direct(text)
+        # For a very short ambiguous sound, only a stop or cancel may replace
+        # the first reading. Never use a retry to approve a pending action.
+        if (
+            raw
+            and len(raw.split()) <= 2
+            and cmd.verb in ("unknown", "key")
+            and not language.DENY.search(raw)
+        ):
+            retry, good = run(True, short=True)
+            if good and language.direct(retry).verb in ("cancel", "stop", "mute"):
+                return retry, True, ""
+            if draft or cmd.verb == "key":
+                return text, ok, ""
+            if good and language.direct(retry).verb in ("open", "minimize", "restore", "maximize"):
+                return text, False, retry
+            return text, ok, ""
+        if draft:
+            return text, ok, ""
         if (
             raw
             and not language.DENY.search(raw)

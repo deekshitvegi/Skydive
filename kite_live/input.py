@@ -63,13 +63,20 @@ def emit(*events):
         raise Blocked("Windows blocked input. Verify the target and retry.")
 
 
-def ready(w, guard):
-    guard()
-    w.check()
-    if not w.foreground:
-        raise Blocked("The foreground application changed. Stopped.")
-    if any(win.held(k) for k in (1, 2, 4, 16, 17, 18, 91, 92, 119)):
-        raise Blocked("Release the mouse and modifier keys first.")
+def ready(w, guard, grace=0.0):
+    deadline = time.monotonic() + grace
+    while True:
+        guard()
+        w.check()
+        if not w.foreground:
+            raise Blocked("The foreground application changed. Stopped.")
+        if win.held(119):
+            raise win.Cancelled()
+        if not any(win.held(k) for k in (1, 2, 4, 16, 17, 18, 91, 92)):
+            return
+        if time.monotonic() >= deadline:
+            raise Blocked("Release the mouse and modifier keys first.")
+        time.sleep(0.018)
 
 
 def escape(w, guard):
@@ -199,8 +206,8 @@ def write(w, node, text, guard):
     if len(prev) > 12000:
         raise Blocked("That document is too long to verify.")
 
-    def checked():
-        ready(w, guard)
+    def checked(grace=0.0):
+        ready(w, guard, grace)
         if (
             node.el.CurrentIsPassword
             or not node.el.CurrentHasKeyboardFocus
@@ -208,7 +215,9 @@ def write(w, node, text, guard):
         ):
             raise Blocked("The input field changed. I stopped typing.")
 
-    checked()
+    # Do not race the trailing edge of a normal click. The focus, identity and
+    # original contents are rechecked after waiting and before the first write.
+    checked(0.48)
     text = unicodedata.normalize("NFC", text)
     sep = (
         " "
