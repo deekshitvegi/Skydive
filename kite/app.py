@@ -363,7 +363,7 @@ class Live(QWidget):
         self.examples(["Open Calculator", "Open Notepad", "Open Paint"])
 
     def examples(self, items):
-        for b, s in zip(self.suggest, items):
+        for b, s in zip(self.suggest, items, strict=False):
             b.setText(s)
 
     def example(self, index):
@@ -1077,14 +1077,15 @@ class Live(QWidget):
             self.talking = value
             self.update_mood()
             if self.mic_ready and not self.headphones:
-                self.heard.setText(
-                    "Speaking… I’ll listen again automatically." if value else "Listening…"
-                )
+                if value:
+                    self.heard.setText("Speaking · Mic still on")
+                elif self.heard.text() == "Speaking · Mic still on":
+                    self.heard.setText("Listening…")
         if kind == "loading":
             self.heard.setText(value)
         if kind == "open":
             self.mic_ready = True
-            self.heard.setText("Listening in English. Pause between commands.")
+            self.heard.setText("Listening in English. The first command may take a moment.")
             self.mic.setToolTip(f"{value[0]} · {value[1]} Hz. Click to pause.")
             self.update_mood()
         if kind == "start":
@@ -1156,6 +1157,22 @@ class Live(QWidget):
                 self.set_state(
                     "Please repeat", "I’m unsure about that. Try again or correct the words below."
                 )
+                return
+            if self.phase == "launching":
+                # The first phrase can arrive during the cold start of the app
+                # requested in the previous phrase. Never retarget after a switch.
+                serial = self.voice.serial
+                turn = self.turn
+
+                def after_launch():
+                    if self.voice.serial != serial or self.closed or self.stop.is_set():
+                        return
+                    if self.turn == turn and self.phase == "launching":
+                        QTimer.singleShot(50, after_launch)
+                    elif self.target and self.turn == turn + 1 and self.phase == "idle":
+                        self.command(text, True, certain)
+
+                QTimer.singleShot(50, after_launch)
                 return
             self.command(text, True, certain)
 

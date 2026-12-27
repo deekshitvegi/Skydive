@@ -8,7 +8,7 @@ import time
 from dataclasses import replace
 
 from . import access
-from .intent import Node, Plan, Step, is_question, match_node, parse, strip_request
+from .intent import Node, Plan, Step, is_question, match_node, norm, parse, strip_request
 from .windows import abort
 
 
@@ -39,7 +39,9 @@ def ocr(frame):
                 boxes.append(box)
                 nodes.append(Node(word.text, "label", box, source="ocr"))
             if len(boxes) > 1:
-                box = tuple(f(v) for f, v in zip((min, min, max, max), zip(*boxes)))
+                box = tuple(
+                    f(v) for f, v in zip((min, min, max, max), zip(*boxes, strict=False), strict=False)
+                )
                 nodes.append(Node(line.text, "label", box, source="ocr"))
         return nodes
 
@@ -166,6 +168,8 @@ def build(t, request, frame, brain, notify, cancel, numbered=None):
     )
     if match:
         target = match.group(1).strip('." ')
+        if norm(target) in ("here", "there", "it", "this", "that", "the thing"):
+            abort("Please name the control, use Show numbers, or click a spot in the preview.")
         near = match_node(target, names, allow_near=True)
         if near and not re.search(r"\b(and|then)\b", target, re.I):
             return Plan(
@@ -192,7 +196,9 @@ def build(t, request, frame, brain, notify, cancel, numbered=None):
             type(out.get(k)) in (float, int) and 0 < out[k] < 1000 for k in ("x", "y")
         ):
             abort("I couldn’t identify that spot. Click it in the preview to mark it.")
-        point = tuple(round(out[k] * edge / 1000) for k, edge in zip(("x", "y"), frame.size))
+        point = tuple(
+            round(out[k] * edge / 1000) for k, edge in zip(("x", "y"), frame.size, strict=False)
+        )
         kind = "move" if query.lower().startswith(("point", "move", "hover")) else "click"
         return Plan([Step(kind, point=point)], review=True, source="Qwen").check()
     labels = [(i, n.role, n.label[:52]) for i, n in enumerate(names, 1)]

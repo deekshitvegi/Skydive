@@ -93,7 +93,7 @@ def operate(t, step, reference, stop, check, pace):
             if math.dist(g.GetCursorPos(), last) > 6:
                 abort("You moved the mouse. Input stopped.")
             progress = 0.5 - 0.5 * math.cos(i * math.pi / count)
-            last = tuple(round(p + (q - p) * progress) for p, q in zip(origin, dest))
+            last = tuple(round(p + (q - p) * progress) for p, q in zip(origin, dest, strict=False))
             win32api.SetCursorPos(last)
             if stop.wait(pace / count):
                 abort()

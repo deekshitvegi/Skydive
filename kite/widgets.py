@@ -200,7 +200,9 @@ class Pointer(QWidget):
             self.clear()
             return
         a = min(1, (now - self.start) / max(0.01, self.end - self.start))
-        self.xy = tuple(round(u + (v - u) * a * (2 - a)) for u, v in zip(self.startpos, self.dest))
+        self.xy = tuple(
+            round(u + (v - u) * a * (2 - a)) for u, v in zip(self.startpos, self.dest, strict=False)
+        )
         scale = 1.0
         gx, gy = self.xy
         for s in QApplication.screens():
