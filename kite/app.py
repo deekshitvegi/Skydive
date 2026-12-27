@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import access, planner
+from . import access, planner, screen
 from . import windows as win
 from .actions import Driver
 from .inference import ROOT
@@ -162,6 +162,12 @@ class Live(QWidget):
         self.brain.controls_only = self.cfg.value("direct_only", False, type=bool)
         self.voice = VoiceHost(self.audio.emit)
         self.voice.native = self.cfg.value("native", False, type=bool)
+        self.follow = True
+        self.shared = False
+        self.listing_apps = False
+        self.last_foreground = None
+        self.next_focus_check = 0.0
+        self.ignore_switch_until = 0.0
         self.epoch = 0
         self.turn = 0
         self.target = None
@@ -209,7 +215,7 @@ class Live(QWidget):
         self.last_interaction = time.monotonic()
         self.set_state(
             "Ready",
-            "Click Listen once. Say “Can you hear me?” to check the mic, or “Open Calculator” to start.\n\nFor an open app, say “Use window one” or click its name.",
+            "Click Listen once and speak naturally. Switch apps and Kite follows along.\n\nAsk “What do you see?” or say “Open Calculator”.",
         )
         self.update_controls()
         self.entry.setFocus()
@@ -242,7 +248,9 @@ class Live(QWidget):
         main.addWidget(shell, 1)
         center = box(shell, space=11, pad=13)
         line = box(row=True, space=7)
-        self.back = button("", self.change_target, "flat", "window", "Choose another app")
+        self.back = button(
+            "  Pin window", self.toggle_pin, "flat", "window", "Pin one window or return to Follow screen"
+        )
         line.addWidget(self.back)
         self.caption = label("Choose an app", BOLD)
         self.caption.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -283,6 +291,22 @@ class Live(QWidget):
         self.view = Preview()
         self.view.pick.connect(self.mark)
         self.pages.addWidget(self.view)
+        self.welcome = surface("well")
+        hero = box(self.welcome, space=6, pad=16)
+        self.large_pet = Buddy(self.name, 146)
+        self.large_pet.set_motion(self.motion)
+        hero.addStretch()
+        hero.addWidget(self.large_pet, 0, Qt.AlignCenter)
+        title = label("What can I help with?", "font-weight:700;color:#1C3152;font-size:22px;")
+        hero.addWidget(title, 0, Qt.AlignCenter)
+        self.welcome_text = label("Speak or type to start. No screen is being captured.", MUTED, True)
+        self.welcome_text.setAlignment(Qt.AlignCenter)
+        hero.addWidget(self.welcome_text)
+        hero.addSpacing(6)
+        self.start_view = button("  Follow screen", self.enable_follow, "primary", "window")
+        hero.addWidget(self.start_view, 0, Qt.AlignCenter)
+        hero.addStretch()
+        self.pages.addWidget(self.welcome)
         middle.addWidget(self.pages, 1)
         panel = surface("well")
         panel.setFixedWidth(253)
@@ -375,11 +399,11 @@ class Live(QWidget):
             row = QListWidgetItem("Open a window, then click Refresh.")
             row.setFlags(Qt.NoItemFlags)
             self.apps.addItem(row)
-        self.caption.setText("Choose an app")
+        self.caption.setText("Pin an app" if self.listing_apps else "Follow screen")
         self.note.setText(
             "A click shares that window with Kite on this PC. Use F8 to disconnect and stop listening."
         )
-        self.examples(["Open Calculator", "Open Notepad", "Open Paint"])
+        self.examples(["What do you see?", "Open Calculator", "Can you hear me?"])
 
     def examples(self, items):
         for b, s in zip(self.suggest, items, strict=False):
@@ -407,7 +431,7 @@ class Live(QWidget):
             if self.target
             else "paused"
         )
-        for b in (self.buddy, self.mini.buddy):
+        for b in (self.buddy, self.mini.buddy, self.large_pet):
             if b.mood != mood:
                 b.mood = mood
                 b.update()
@@ -415,8 +439,20 @@ class Live(QWidget):
     def update_controls(self):
         linked = self.target is not None
         idle = self.phase == "idle"
-        self.back.setVisible(linked)
-        self.reload.setVisible(not linked)
+        self.back.setVisible(True)
+        self.back.setText("  Pin window" if self.follow and not self.listing_apps else "  Follow screen")
+        self.reload.setVisible(self.listing_apps)
+        if not linked and not self.listing_apps:
+            self.caption.setText("Following screen" if self.shared else "Follow screen")
+            self.note.setText(
+                "Listen follows the front app. Screen questions use a local snapshot of your active display. F8 stops both."
+            )
+            self.welcome_text.setText(
+                "Switch to any normal app. You can also ask me to read the screen."
+                if self.shared
+                else "Speak or type to start. No screen is being captured."
+            )
+            self.start_view.setVisible(not self.shared)
         self.numbers.setVisible(linked)
         self.halt.setEnabled(True)
         self.apps.setEnabled(idle)
@@ -434,7 +470,7 @@ class Live(QWidget):
         self.numbers.setEnabled(idle)
         self.view.setEnabled(idle)
         self.level.setVisible(self.voice.listening)
-        self.pages.setCurrentIndex(1 if linked else 0)
+        self.pages.setCurrentIndex(1 if linked else 0 if self.listing_apps else 2)
         if self.feed:
             self.feed.busy = not idle
         self.update_mood()
@@ -472,7 +508,7 @@ class Live(QWidget):
             ("direct_only", self.brain.controls_only),
         ]:
             self.cfg.setValue(key, val)
-        for b in (self.buddy, self.mini.buddy):
+        for b in (self.buddy, self.mini.buddy, self.large_pet):
             b.name = self.name
             b.set_motion(self.motion)
             b.update()
@@ -514,6 +550,61 @@ class Live(QWidget):
         current = self.stop
         win.run_thread(win.watch_stop, current, lambda: self.receive.emit(-1, -1, "stop", current))
 
+    def toggle_pin(self):
+        if self.listing_apps or not self.follow:
+            self.enable_follow()
+        else:
+            self.shared = False
+            self.follow = False
+            self.listing_apps = True
+            self.change_target()
+            self.set_state(
+                "Pin one window", "Kite will only see this window until you turn Follow screen back on."
+            )
+
+    def enable_follow(self):
+        self.follow = True
+        self.shared = True
+        self.listing_apps = False
+        self.arm()
+        self.last_foreground = None
+        self.track_now(force=True)
+        self.update_controls()
+        if not self.target:
+            self.set_state(
+                "Following screen",
+                "Switch to the app you want to control, ask what’s on screen, or say “Open Calculator”.",
+            )
+
+    def track_now(self, force=False):
+        if not self.follow or not self.shared or self.phase != "idle" or self.stop.is_set():
+            return
+        now = time.monotonic()
+        if not force and (now < self.next_focus_check or now < self.ignore_switch_until):
+            return
+        self.next_focus_check = now + 0.18
+        current = gui.GetForegroundWindow()
+        if current == self.last_foreground and not force:
+            return
+        self.last_foreground = current
+        if self.target and current in (self.target.hwnd, int(self.winId()), int(self.mini.winId())):
+            return
+        try:
+            choice = screen.foreground(self.target)
+        except Exception:
+            choice = None
+        if choice:
+            title, t = choice
+            if self.target != t:
+                self.connect_app(title, t, automatic=True)
+            return
+        if self.target:
+            self.change_target()
+            self.set_state(
+                "Following screen",
+                "Switch to an app with visible controls. Screen questions are still available.",
+            )
+
     def choose_app(self, item):
         pair = item.data(Qt.UserRole)
         if pair and not self.target:
@@ -521,6 +612,8 @@ class Live(QWidget):
 
     def pick_foreground(self):
         """Use the active non-Kite window or wait for an explicit switch, once."""
+        self.follow = False
+        self.listing_apps = True
         self.change_target()
         self.arm()
         self.phase = "picking"
@@ -562,7 +655,7 @@ class Live(QWidget):
             "Choose an app", "Click a window or say its name. The previous preview has stopped."
         )
 
-    def connect_app(self, title, t):
+    def connect_app(self, title, t, automatic=False):
         self.cancel_action(False)
         try:
             win.allowed(t)
@@ -578,11 +671,19 @@ class Live(QWidget):
         self.epoch += 1
         epoch = self.epoch
         self.target = t
+        self.shared = True
+        self.listing_apps = False
+        if not automatic:
+            self.ignore_switch_until = time.monotonic() + 1.0
         self.driver = Driver(t)
         self.frame = None
         self.frame_no = 0
         self.view.clear()
-        self.caption.setText(title[:43] + ("…" if len(title) > 43 else ""))
+        self.caption.setText(
+            ("Live  ·  " if self.follow else "Pinned  ·  ")
+            + title[:36]
+            + ("…" if len(title) > 36 else "")
+        )
         self.caption.setToolTip(title)
         self.feed = win.Feed(
             t, threading.Event(), lambda reason: self.receive.emit(epoch, 0, "lost", reason)
@@ -596,8 +697,10 @@ class Live(QWidget):
         else:
             self.examples(["Show numbers", "Scroll down", "What do you see?"])
         self.set_state(
-            "Connected",
-            "Say a control name, such as “Click Search”. You can also click the preview or ask what’s visible.",
+            "Following screen" if self.follow else "Pinned",
+            "The preview follows your active app. Ask “What do you see?” for the whole display, or say which control to click."
+            if self.follow
+            else "Only the pinned window is shared. Use Follow screen to switch automatically.",
         )
         self.mode_changed()
         self.update_controls()
@@ -606,7 +709,11 @@ class Live(QWidget):
         if not self.target:
             return
         self.note.setText(
-            "Uses accessible controls without moving your own pointer. Review any step Kite is unsure about."
+            (
+                "Live app preview · Whole display for screen questions · F8 stops capture and voice."
+                if self.follow
+                else "Pinned window only · No access to other windows · F8 stops capture and voice."
+            )
             if self.input_mode.currentIndex() == 0
             else "System mouse takes over your pointer and types at the caret. Every plan requires review. F8 stops."
         )
@@ -703,6 +810,10 @@ class Live(QWidget):
             )
 
     def stop_all(self, *_):
+        self.shared = False
+        self.follow = True
+        self.listing_apps = False
+        self.last_foreground = None
         self.stop.set()
         self.armed = False
         self.mute()
@@ -811,6 +922,23 @@ class Live(QWidget):
         self.request = q
         self.last_interaction = time.monotonic()
         if key in (
+            "follow screen",
+            "follow my screen",
+            "watch my screen",
+            "follow my apps",
+            "follow active window",
+            "follow me",
+            "unpin window",
+            "unpin",
+        ):
+            self.enable_follow()
+            return
+        if key in ("pin window", "pin a window", "pin an app", "pin app"):
+            if self.follow:
+                self.toggle_pin()
+            self.restore()
+            return
+        if key in (
             "can you hear me",
             "hear me",
             "hear me now",
@@ -858,7 +986,7 @@ class Live(QWidget):
             "which window",
             "choose window",
         ):
-            msg = "I use one app at a time so clicks go to the right place. Say “Open Calculator”, “Use window one”, or “Use this window” and switch to the app you want."
+            msg = "No selection is required. Click Listen and I’ll follow the front app. Ask “What do you see?” for the active display, or say “Open Calculator”."
             self.complete("Window help", msg, msg)
             return
         if key in (
@@ -872,8 +1000,6 @@ class Live(QWidget):
             "select current window",
             "select the active window",
             "use this app",
-            "use my screen",
-            "see my screen",
             "use the next window",
             "choose next window",
         ):
@@ -930,10 +1056,15 @@ class Live(QWidget):
             "show me my windows",
             "list apps",
         ):
+            self.follow = False
+            self.shared = False
+            self.listing_apps = True
             self.change_target()
             self.restore()
             return
         if key in ("show numbers", "number controls", "hide numbers", "show labels", "hide labels"):
+            if self.follow:
+                self.enable_follow()
             if not self.target:
                 self.set_state("Choose an app", "Choose a window first.")
                 return
@@ -983,6 +1114,26 @@ class Live(QWidget):
                 return
             if len(hits) > 1:
                 self.set_state("Pick a window", "Several windows match. Click the one you want.")
+                return
+        if self.follow:
+            self.enable_follow()
+            if screen.wants_display(q) and not (
+                self.target
+                and win.process_name(self.target).lower() in ("calculator", "calculatorapp")
+                and re.search(r"\b(result|number|total)\b", key)
+            ):
+                self.phase = "planning"
+                self.update_controls()
+                self.set_state("Reading screen", "Looking at the active display locally…")
+                notify = self.notify()
+                cancel = self.cancel
+                coords = screen.display_bounds(self.target)
+                self.job(
+                    "screen",
+                    lambda: screen.answer(
+                        self.brain, q, coords, cancel, lambda text: notify("status", text)
+                    ),
+                )
                 return
         if not self.target or not self.feed:
             message = f"I heard “{raw}”. Say “Use window one”, “Use this window”, or “Open Calculator”."
@@ -1120,7 +1271,12 @@ class Live(QWidget):
             return
         if kind == "lost":
             self.change_target()
-            self.set_state("Disconnected", value)
+            if self.follow:
+                self.set_state(
+                    "Following screen", "The last window is no longer visible. Switch apps to continue."
+                )
+            else:
+                self.set_state("Disconnected", value)
             return
         if self.turn != turn or self.cancel.is_set():
             return
@@ -1146,6 +1302,9 @@ class Live(QWidget):
                 QTimer.singleShot(360, resume)
             elif self.active_voice:
                 self.say("Ready.")
+        if kind == "screen":
+            self.complete("Screen answer", value, value)
+            return
         if kind == "status":
             self.set_state(value, self.request)
         if kind == "numbers":
@@ -1216,6 +1375,7 @@ class Live(QWidget):
             return
         if self.phase == "review" and time.monotonic() > self.expire:
             self.cancel_action()
+        self.track_now()
         if not self.feed:
             return
         latest = self.feed.latest
@@ -1267,6 +1427,8 @@ class Live(QWidget):
             return
         self.arm()
         self.utterance = 0
+        if self.follow:
+            self.enable_follow()
         self.voice.listen(self.dev, self.pause_ms, not self.headphones, self.replies)
         self.heard.setText("Warming up English speech…")
         self.update_controls()
