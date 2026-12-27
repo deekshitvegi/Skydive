@@ -91,6 +91,7 @@ class Ear:
             vad_filter=False,
             no_speech_threshold=0.52,
             repetition_penalty=1.03,
+            initial_prompt="Windows controls. Click, clear, type, scroll, select, point.",
         )
         parts = list(fragments)
         text = " ".join(s.text.strip() for s in parts).strip()
@@ -251,10 +252,10 @@ def microphone(device):
 class Listening:
     """Continuous capture plus a single decoder. Final segments outrank partial hypotheses."""
 
-    def __init__(self, ear, notify, echo_gate, device=None, pause_ms=640):
+    def __init__(self, ear, notify, echo_filter, device=None, pause_ms=640):
         self.ear = ear
         self.notify = notify
-        self.echo_gate = echo_gate
+        self.echo_filter = echo_filter
         self.device = device
         self.pause_ms = pause_ms
         self.cancelled = threading.Event()
@@ -263,7 +264,14 @@ class Listening:
         self.count = 0
 
     def start(self):
-        threading.Thread(target=self._read, daemon=True, name="Kite microphone").start()
+        self.reader = threading.Thread(target=self._read, daemon=True, name="Kite microphone")
+        self.reader.start()
+
+    def join(self):
+        if hasattr(self, "reader"):
+            self.reader.join(0.4)
+        if hasattr(self, "decoder"):
+            self.decoder.join(0.35)
 
     def stop(self):
         self.cancelled.set()
@@ -285,6 +293,14 @@ class Listening:
             self.queue.put((0 if kind == "final" else 1, self.count, kind, serial, wave))
 
     def _decode(self):
+        try:
+            self.ear.load()
+            if not self.cancelled.is_set():
+                self.notify("primed", self.ear.backend)
+        except Exception:
+            self.notify("fault", "Could not load English speech. Run setup and check available memory.")
+            self.stop()
+            return
         while not self.cancelled.is_set():
             _, _, kind, serial, wave = self.queue.get()
             if kind == "end" or self.cancelled.is_set():
@@ -309,14 +325,13 @@ class Listening:
 
         try:
             self.notify("loading", "Preparing English speech…")
-            self.ear.load()
             if self.cancelled.is_set():
                 return
             device, sr, ch, name = microphone(self.device)
             segment = Segmenter(sr, self.pause_ms)
-            threading.Thread(target=self._decode, daemon=True, name="Kite transcripts").start()
+            self.decoder = threading.Thread(target=self._decode, daemon=True, name="Kite transcripts")
+            self.decoder.start()
             last_meter = 0.0
-            gated = False
             with sd.InputStream(
                 device=device, samplerate=sr, channels=ch, dtype="float32", blocksize=0, latency="low"
             ) as stream:
@@ -325,19 +340,13 @@ class Listening:
                     raw, overflow = stream.read(max(128, sr // 50))
                     if self.cancelled.is_set():
                         return
-                    if self.echo_gate():
-                        if not gated:
-                            segment.reset()
-                        gated = True
-                        continue
-                    if gated:
-                        segment.reset()
-                        gated = False
+                    x = raw[:, 0] if ch == 1 else raw[:, np.argmax(np.abs(raw).max(axis=0))]
                     if overflow:
                         segment.reset()
                         self.notify("drop", "Audio interrupted. Please say that again.")
                         continue
-                    x = raw[:, 0] if ch == 1 else raw[:, np.argmax(np.abs(raw).max(axis=0))]
+                    if self.echo_filter:
+                        x = self.echo_filter(x, sr)
                     now = time.monotonic()
                     if now - last_meter > 0.055:
                         self.notify("level", min(1.0, float(np.sqrt(np.mean(x * x))) ** 0.5 * 2.35))

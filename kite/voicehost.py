@@ -26,6 +26,10 @@ def worker(channel, commands):
             speaking_in = False
         if tag in ("partial", "final"):
             token, result = payload
+            if suppress and speaker.echo.repeated(result.text):
+                if tag == "final":
+                    channel.put(("noise", token))
+                return
             payload = (token, result.text, result.certain, result.seconds)
         channel.put((tag, payload))
 
@@ -38,7 +42,7 @@ def worker(channel, commands):
                 dev, pause, suppress, play = value
                 if stream:
                     stream.stop()
-                stream = Listening(ear, announce, lambda: suppress and speaker.echo_gate(), dev, pause)
+                stream = Listening(ear, announce, speaker.echo.filter if suppress else None, dev, pause)
                 stream.start()
                 if play:
                     speaker.warm()
@@ -49,6 +53,7 @@ def worker(channel, commands):
     finally:
         if stream:
             stream.stop()
+            stream.join()
         speaker.close()
 
 

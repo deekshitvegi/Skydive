@@ -5,6 +5,7 @@ import queue
 import re
 import threading
 import time
+from difflib import SequenceMatcher
 
 import numpy as np
 import soxr
@@ -52,9 +53,55 @@ def short_text(text):
     return result
 
 
+class Echo:
+    """Match short microphone blocks against only Kite's own recent playback."""
+
+    def __init__(self):
+        self.history = np.zeros(4096, dtype=np.float32)
+        self.spoken = ""
+        self.updated = -100.0
+        self.hold = 0
+
+    def push(self, x, rate):
+        data = soxr.resample(x, rate, 8000, quality="LQ")
+        self.history = np.concatenate((self.history, data))[-4096:]
+        self.updated = time.monotonic()
+
+    def filter(self, x, rate):
+        if time.monotonic() - self.updated > 0.4:
+            return x
+        y = soxr.resample(np.ascontiguousarray(x), rate, 8000, quality="LQ")
+        y -= np.mean(y)
+        history = self.history
+        if len(y) > len(history) or len(y) < 24:
+            return x
+        energy = y @ y
+        if energy < 1e-6:
+            return x
+        sq = np.cumsum(np.concatenate(([0.0], history**2)))
+        denom = np.sqrt(np.maximum(1e-10, (sq[len(y) :] - sq[: -len(y)]) * energy))
+        correlation = np.max(np.abs(np.correlate(history, y)) / denom)
+        if correlation > 0.52:
+            self.hold = 3
+        if self.hold:
+            self.hold -= 1
+            return np.zeros_like(x)
+        return x
+
+    def repeated(self, text):
+        if time.monotonic() - self.updated > 2.5:
+            return False
+        a = " ".join(re.findall(r"\w+", text.lower()))
+        b = " ".join(re.findall(r"\w+", self.spoken.lower()))
+        if not a or not b or a in ("stop", "stop listening", "cancel", "stop all", "wait"):
+            return False
+        return " " + a + " " in " " + b + " " or SequenceMatcher(None, a, b).ratio() > 0.77
+
+
 class Speaker:
     def __init__(self, notice):
         self.notice = notice
+        self.echo = Echo()
         self.generation = 0
         self.end_at = 0.0
         self.waiting = queue.Queue()
@@ -100,6 +147,7 @@ class Speaker:
                 for wave, rate in self.model.chunks(text):
                     if gen != self.generation:
                         break
+                    self.echo.spoken = text
                     self.play(gen, wave, rate)
             except Exception:
                 self.notice("voice_error", "Spoken replies are unavailable. Check your audio output.")
@@ -128,4 +176,5 @@ class Speaker:
                 if gen != self.generation:
                     stream.abort()
                     break
+                self.echo.push(wave[i : i + block], sr)
                 stream.write(samples[i : i + block])
