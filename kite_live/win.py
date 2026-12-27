@@ -144,6 +144,8 @@ class Window:
     def name(self):
         if self.app == "chrome" and not regular_chrome(self.title) and youtube_title(self.title):
             return "YouTube"
+        if self.app in ("python", "pythonw", "javaw") and re.fullmatch(r"[\w .-]{1,38}", self.title):
+            return self.title
         return pretty(self.app)
 
     @property

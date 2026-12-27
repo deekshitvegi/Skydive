@@ -289,11 +289,13 @@ def focus_field(w, node, guard):
 def invoke(node, guard):
     node.validate()
     for kind, method in {
-        "checkbox": [("Toggle", "Toggle")],
+        # Some toolkits expose checkable push buttons as checkboxes. Toggling
+        # only sets the checked flag. Invoke dispatches the button's handler.
+        "checkbox": [("Invoke", "Invoke"), ("Toggle", "Toggle")],
         "combo": [("ExpandCollapse", "Expand")],
         "tab": [("SelectionItem", "Select")],
-        "item": [("SelectionItem", "Select"), ("Invoke", "Invoke")],
-        "radio": [("SelectionItem", "Select")],
+        "item": [("Invoke", "Invoke"), ("SelectionItem", "Select")],
+        "radio": [("Invoke", "Invoke"), ("SelectionItem", "Select")],
     }.get(
         node.kind,
         [
@@ -308,7 +310,7 @@ def invoke(node, guard):
             guard()
             node.validate()
             getattr(control, method)()
-            return
+            return kind
     raise Blocked("This app has no independent control for that item. Use the reviewed system pointer.")
 
 

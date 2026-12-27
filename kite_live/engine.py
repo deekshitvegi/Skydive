@@ -450,6 +450,11 @@ class Engine:
         if w:
             if w.title != offer.title or (offer.box and w.box() != offer.box):
                 raise Blocked("The target changed. No action taken.")
+        if offer.anchor:
+            nodes = [n for n in ui.controls(w) if n.fingerprint == offer.anchor]
+            if len(nodes) != 1:
+                raise Blocked("The reviewed control changed. No click sent.")
+            return self.control(w, nodes[0], options, guard, notify, True)
         if offer.point:
             if not perception.same_patch(offer.patch, perception.clip(w, offer.point)):
                 raise Blocked("The selected spot changed. I did not click.")
@@ -502,7 +507,9 @@ class Engine:
             self.previous_field = binding(w, node)
             return Reply("Field focused", f"{node.name} in {w.name} is ready.", "Ready.", w)
         if not confirmed and node.kind in ("link", "item", "menu", "tab"):
-            return self.mark(w, node.center, guard)
+            return self.confirm_control(w, node, guard)
+        toggle = ui.interface(node.el, "Toggle") if node.kind == "checkbox" else None
+        before = toggle.CurrentToggleState if toggle else None
         if options.system:
             if not confirmed:
                 return self.mark(w, node.center, guard)
@@ -514,11 +521,45 @@ class Engine:
                 guard()
                 time.sleep(0.009)
             ui.invoke(node, guard)
-            if w.cls.startswith("Qt") and node.kind == "button":
+            if w.cls.startswith("Qt") and node.kind in ("button", "checkbox", "radio"):
                 self.hold_until = {k: tm for k, tm in self.hold_until.items() if tm > time.monotonic()}
                 self.hold_until[key] = time.monotonic() + 0.135
         notify("click", None)
-        return Reply("Control activated", node.name + " in " + w.name + ".", target=w)
+        if toggle:
+            until = time.monotonic() + 0.52
+            while time.monotonic() < until:
+                guard()
+                try:
+                    if toggle.CurrentToggleState != before:
+                        return Reply("Selection changed", node.name + " in " + w.name + ".", target=w)
+                except Exception:
+                    break
+                time.sleep(0.025)
+            return Reply(
+                "Click sent", "I couldn’t verify a new selection. I did not click again.", target=w
+            )
+        return Reply("Click sent", node.name + " in " + w.name + ".", target=w)
+
+    def confirm_control(self, w, node, guard):
+        guard()
+        node.validate()
+        self.pending = Plan(
+            (),
+            w,
+            time.monotonic() + 20,
+            "Review control",
+            box=w.box(),
+            title=w.title,
+            anchor=node.fingerprint,
+            point=node.center,
+        )
+        return Reply(
+            "Check target",
+            f"Activate “{node.name}” in {w.name}?",
+            "Should I select this control?",
+            w,
+            confirm=self.pending,
+        )
 
     def perform(self, commands, active, options, guard, notify, confirmed=False):
         gap = {"Steady": 0.14, "Fast": 0.048, "Turbo": 0.012}[options.speed]
@@ -798,4 +839,5 @@ class Engine:
         n = items[chosen - 1]
         if denied(n.name):
             raise Blocked("Please handle that control yourself.")
-        return self.mark(w, n.center, guard)
+        notify("point", (w, n.center))
+        return self.confirm_control(w, n, guard)

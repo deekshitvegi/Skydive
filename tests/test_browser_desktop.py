@@ -137,7 +137,7 @@ def test_chrome_real_tab_flow(chrome):
         from kite_live import automation as ui
 
         pointer = win.gui.GetCursorPos()
-        assert command("Click the Test control button").heading == "Control activated"
+        assert command("Click the Test control button").heading == "Click sent"
         wait_for(lambda: any(n.name == "Checked" for n in ui.controls(chrome, 50000)))
         assert command("Click the Practice field and type warm sunshine").heading == "Draft verified"
         fields = [n for n in ui.controls(chrome, 50004) if n.name == "Practice field"]

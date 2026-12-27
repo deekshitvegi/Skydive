@@ -254,7 +254,9 @@ class Panel(QWidget):
         g = self.screen().availableGeometry()
         if self.preview.isVisibleTo(self):
             self.preview.setFixedHeight(max(94, min(208, g.height() - 566)))
-        self.layout().activate()
+        for layout in (self.conversation.layout(), self.ui, self.layout()):
+            layout.invalidate()
+            layout.activate()
         self.setFixedHeight(self.layout().minimumSize().height())
         if self.isVisible():
             self.move(
@@ -474,7 +476,7 @@ class Panel(QWidget):
         if self.last_action:
             bits.append(f"{self.last_action:.2f} s")
         if self.clicks or self.last_action:
-            bits.append(f"{self.clicks} clicks/min")
+            bits.append(f"{self.clicks} click/min" if self.clicks == 1 else f"{self.clicks} clicks/min")
         if not bits:
             bits.append("F8 stops everything")
         shorten(self.metric_label, "  ·  ".join(bits), 217)
@@ -593,6 +595,9 @@ class Panel(QWidget):
         elif tag == "point":
             self.pointer.flash(*value)
             self.preview.flash(*value)
+        elif tag == "click":
+            self.clicks = len(s.history)
+            self.refresh_metric()
         elif tag == "heard":
             self.last_heard, self.model_time = value
             self.set_transcript("Heard", self.last_heard)
