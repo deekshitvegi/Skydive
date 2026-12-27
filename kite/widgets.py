@@ -318,24 +318,33 @@ class Floating(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setStyleSheet(STYLE)
         self.drag = None
-        self.setFixedSize(320, 78)
-        outer = box(self, pad=3)
+        self.setFixedSize(118, 46)
+        outer = box(self, pad=1)
         base = surface()
+        base.setStyleSheet(
+            "QFrame#surface{background:#FFFFFF;border:1px solid #CBD6E6;border-radius:21px;}QPushButton{padding:0px;border-radius:14px;}"
+        )
         outer.addWidget(base)
-        row = box(base, True, 5, (5, 2, 9, 2))
-        self.buddy = Buddy(size=63)
+        row = box(base, True, 3, (4, 0, 7, 0))
+        self.buddy = Buddy(size=40)
         row.addWidget(self.buddy)
         self.home = home
-        self.info = label("Kite Live", "font-size:13px;color:#294269;font-weight:600;", True)
-        self.info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
-        row.addWidget(self.info, 1)
         self.audio = button("", listen, "", "mic", "Start or pause listening")
-        self.audio.setFixedSize(34, 35)
+        self.audio.setFixedSize(29, 29)
         row.addWidget(self.audio)
         self.stop = button("", stop, "danger", "stop", "Stop session (F8)")
-        self.stop.setFixedSize(34, 35)
+        self.stop.setFixedSize(29, 29)
         row.addWidget(self.stop)
-        self.setToolTip("Drag to move. Click the mascot to bring Kite back.")
+        self.set_status("Kite Live")
+
+    def set_status(self, text):
+        from html import escape
+
+        self.setToolTip(
+            '<div style="width:240px">'
+            + escape(text or "Kite Live").replace("\n", "<br>")
+            + "<br><br>Click the mascot to expand. Drag to move.</div>"
+        )
 
     def mousePressEvent(self, ev):
         if ev.button() == Qt.LeftButton:
@@ -348,4 +357,10 @@ class Floating(QWidget):
     def mouseReleaseEvent(self, ev):
         if self.drag and (ev.globalPosition().toPoint() - self.drag[0]).manhattanLength() < 5:
             self.home()
+        elif self.drag:
+            r = self.screen().availableGeometry()
+            self.move(
+                max(r.x(), min(self.x(), r.right() - self.width())),
+                max(r.y(), min(self.y(), r.bottom() - self.height())),
+            )
         self.drag = None

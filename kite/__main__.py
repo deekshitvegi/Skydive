@@ -3,7 +3,7 @@ import os
 import sys
 
 
-def main(previous_answer=None):
+def main(previous_answer=None, draft=""):
     # Limit native math pools before importing any speech or image models.
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     os.environ["OMP_NUM_THREADS"] = "2"
@@ -59,6 +59,8 @@ def main(previous_answer=None):
     from .app import Live
 
     win = Live()
+    if draft:
+        win.entry.setText(draft)
     if previous_answer:
         win.set_state("Previous answer", previous_answer)
     wake = QLocalServer(app)
