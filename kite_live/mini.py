@@ -1,10 +1,13 @@
 """A non-activating companion which leaves focus with the working application."""
 
-from PySide6.QtCore import Qt, QTimer, Signal
+import json
+
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QGuiApplication
 from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 from .design import GRAY, GREEN, RED, WHITE, Buddy, button, column, icon, panel, row, set_style, text
+from .paths import DATA
 
 FLOAT = Qt.Tool | Qt.WindowDoesNotAcceptFocus | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
 
@@ -70,6 +73,13 @@ class Mini(QWidget):
         self.timeout.setSingleShot(True)
         self.timeout.timeout.connect(self.bubble.hide)
         self.last_pos = None
+        self.placement = DATA / "mini-position.json"
+        try:
+            x, y = json.loads(self.placement.read_text(encoding="utf8"))
+            if type(x) is int and type(y) is int:
+                self.last_pos = QPoint(x, y)
+        except (ValueError, OSError, TypeError, OverflowError):
+            pass
 
     def answer(self, word):
         from .engine import Request
@@ -80,10 +90,15 @@ class Mini(QWidget):
     def open_on(self, screen):
         g = screen.availableGeometry()
         point = self.last_pos
-        if point is None or not QGuiApplication.screenAt(point):
+        available = QGuiApplication.screenAt(point) if point is not None else None
+        if not available:
             self.move(g.right() - self.width() - 24, g.bottom() - self.height() - 28)
         else:
-            self.move(point)
+            g = available.availableGeometry()
+            self.move(
+                max(g.left(), min(point.x(), g.right() - self.width())),
+                max(g.top(), min(point.y(), g.bottom() - self.height())),
+            )
         self.show()
 
     def hideEvent(self, e):
@@ -144,4 +159,9 @@ class Mini(QWidget):
     def mouseReleaseEvent(self, event):
         if self.anchor and not self.moved:
             self.expand.emit()
+        elif self.anchor and self.moved:
+            try:
+                self.placement.write_text(json.dumps([self.x(), self.y()]), encoding="utf8")
+            except OSError:
+                pass
         self.anchor = None

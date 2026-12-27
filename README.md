@@ -43,9 +43,10 @@ For a smaller installation without screen questions, run the following in PowerS
 
 ### Everyday controls
 
-- **Mini** floats over other windows. Drag the character to move it and click the character to expand. [Choose one of six companions](docs/companions.png) in Settings.
+- **Mini** floats over other windows. Drag the character to move it and click the character to expand. Launch directly with `Kite.cmd --mini`. [Choose one of six companions](docs/companions.png) in Settings.
 - **Following** tracks the active application. Click it to pin a specific app. The monitor icon opens a live preview. The preview starts off.
 - **F9** keeps a phrase together across pauses while listening, if the hotkey is available. Settings also offers hold-only listening, custom vocabulary and a longer pause.
+- For keyboard navigation, use **Press Tab**, **Press Home** or **Press Page Down**. Bare spoken key names cannot move focus.
 - **Edit** moves a transcript into the command line for correction. Confirmations expire and a changed tab or field cancels the operation.
 - **On device** shows current RAM by process. Turn replies off, unload vision after each question, or disable vision under Settings.
 - **Review every action** adds a confirmation step. The optional system mouse can move the Windows pointer and requires approval. Keyboard focus can change even in Kite pointer mode.

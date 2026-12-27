@@ -9,7 +9,7 @@ from .paths import DATA, private_env
 
 def main(draft=""):
     private_env()
-    from PySide6.QtCore import QLockFile, Qt
+    from PySide6.QtCore import QDir, QLockFile, Qt
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
     from PySide6.QtWidgets import QApplication
@@ -21,10 +21,16 @@ def main(draft=""):
     lock = QLockFile(str(DATA / "session.lock"))
     lock.setStaleLockTime(0)
     channel = "KiteLiveDesktop-" + os.environ.get("USERNAME", "local")
-    if not lock.tryLock(150):
+    mini = "--mini" in sys.argv[1:]
+    # Keep separate checkouts from competing for the microphone or hotkeys.
+    shared = QLockFile(QDir.temp().filePath(channel + ".lock"))
+    shared.setStaleLockTime(0)
+    if not shared.tryLock(100) or not lock.tryLock(150):
         client = QLocalSocket()
         client.connectToServer(channel)
-        client.waitForConnected(800)
+        if client.waitForConnected(800):
+            client.write(b"mini" if mini else b"show")
+            client.waitForBytesWritten(300)
         client.disconnectFromServer()
         return 0
     from .design import STYLE
@@ -39,20 +45,28 @@ def main(draft=""):
     def wake():
         while server.hasPendingConnections():
             sock = server.nextPendingConnection()
+            if not sock.bytesAvailable():
+                sock.waitForReadyRead(100)
+            command = bytes(sock.read(8))
             sock.disconnectFromServer()
             sock.deleteLater()
-        panel.expand()
+            if command == b"mini":
+                if not panel.compact_mode:
+                    panel.compact()
+            else:
+                panel.expand()
 
     server.newConnection.connect(wake)
     server.listen(channel)
     app.aboutToQuit.connect(panel.session.close)
-    panel.start()
+    panel.start(mini)
     try:
         return app.exec()
     finally:
         panel.session.close()
         server.close()
         lock.unlock()
+        shared.unlock()
 
 
 if __name__ == "__main__":

@@ -271,10 +271,13 @@ class Panel(QWidget):
         if e.button() == Qt.LeftButton and e.position().y() < 54:
             self.windowHandle().startSystemMove()
 
-    def start(self):
+    def start(self, mini=False):
         g = self.screen().availableGeometry()
         self.move(g.right() - self.width() - 25, g.top() + max(4, (g.height() - self.height()) // 2))
-        self.show()
+        if mini:
+            self.compact()
+        else:
+            self.show()
         self.resize_later()
 
     def closeEvent(self, e):

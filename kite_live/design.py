@@ -103,6 +103,7 @@ QDialog {background:#f7faff;}
 QComboBox,QLineEdit#prefs {background:white; border:1px solid #ccd8eb;padding:6px 9px;border-radius:8px;min-height:21px; font-size:14px;}
 QComboBox QAbstractItemView {background:white;outline:0;selection-background-color:#244fc9;selection-color:white;}
 QComboBox::drop-down {border:0; width:28px; background:transparent;}
+QComboBox::down-arrow {image:url(@down@);width:16px;height:16px;}
 QCheckBox {spacing:8px;}
 QCheckBox::indicator {width:16px;height:16px; border:1px solid #9eb3d2; border-radius:5px; background:white;}
 QCheckBox::indicator:checked {background:#2552ce; border:1px solid #2552ce; image:url(@check@);}
@@ -114,7 +115,9 @@ QTextBrowser {background:transparent;border:0;padding:0;}
 QScrollBar:vertical {width:6px;background:transparent;}
 QScrollBar::handle:vertical {min-height:15px;background:#c4d2e9;border-radius:3px;}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
-""".replace("@check@", (ART / "check.svg").as_posix())
+""".replace("@check@", (ART / "check.svg").as_posix()).replace(
+    "@down@", (ART / "chevron.svg").as_posix()
+)
 
 
 def row(parent=None, margin=0, gap=6):

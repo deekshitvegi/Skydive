@@ -6,4 +6,8 @@ if not exist .venv\Scripts\pythonw.exe (
     pause
     exit /b 1
 )
-start "Kite" ".venv\Scripts\pythonw.exe" -X utf8 -m kite_live
+if /i "%~1"=="--mini" (
+    start "Kite Mini" ".venv\Scripts\pythonw.exe" -X utf8 -m kite_live --mini
+) else (
+    start "Kite" ".venv\Scripts\pythonw.exe" -X utf8 -m kite_live
+)
