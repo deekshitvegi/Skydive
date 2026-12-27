@@ -2,7 +2,7 @@
 
 Kite Live is a Windows desktop companion. Say **“Open Calculator”**, then **“Calculate seven plus five.”** The blue pointer marks each button Kite activates without taking your mouse away. You can also type a request.
 
-[Watch the 15-second demo](docs/kite-live.mp4) · [Report an issue](https://github.com/deekshitvegi/Skydive/issues)
+[Watch the 15-second demo](docs/kite-live.mp4) · [Voice setup and benchmarks](docs/voice.md) · [Report an issue](https://github.com/deekshitvegi/Skydive/issues)
 
 ![Kite Live showing the Windows Calculator result and current action panel](docs/kite-live.png)
 
@@ -18,11 +18,15 @@ This is an independent local prototype. It has no affiliation with OpenAI.
 
 Typed commands work without a microphone. The app uses English speech recognition and Windows audio devices. On a machine without a supported NVIDIA GPU, setup can use `Setup.cmd --device cpu`. Local AI can be considerably slower on CPU.
 
+**Upgrading an earlier copy?** Close Kite, pull the latest changes and run **Setup.cmd** to download Whisper Large v3 Turbo. If only the earlier medium.en weights are installed, Kite can use them until you upgrade. Only one recognizer runs at a time.
+
 ## Try these commands
 
 | Say or type | What happens |
 | --- | --- |
 | Open Calculator | Open the app or connect to a single matching window |
+| Come on, open Google Chrome | Bring a normal browser window to the front, or launch Chrome if necessary. A standalone YouTube window does not count |
+| Open Edge, Open Firefox, Open File Explorer | Launch or switch to the named app, if installed |
 | Minimize Codex | Minimize the installed Codex desktop window and verify its Windows state |
 | Restore Codex | Bring a minimized Codex window back |
 | Minimize this window | Minimize the app Kite is following |
@@ -62,6 +66,8 @@ The RAM display adds resident memory for Kite and its local model processes. It 
 
 In settings, **Controls only** keeps Qwen unloaded while you use explicit commands. You can choose Kite's local voice, a Windows voice, or text responses. The microphone supports native multi-channel laptop arrays and mixes down to mono for recognition. The level meter and transcript show what was heard. Say **“Stop listening”** or use **F8** to end listening.
 
+Hands-free listening is the default. While listening, you can also hold **F9** until you finish a phrase. Choose **Hold F9 only** for noisy rooms. Add vocabulary under **Custom words**. If Kite gets a word wrong, use **Edit words** to correct the transcript without saying the whole request again.
+
 ## Companions
 
 Choose one in settings, then switch to **Mini**. Drag the character to move the pill, click it to open the panel, or hover for the full status. The characters were built in Blender with [a procedural rig](tools/plush.py). Their motion plays from small local texture sheets. Running Kite does not require Blender.
@@ -71,7 +77,7 @@ Choose one in settings, then switch to **Mini**. Drag the character to move the 
 ## Components
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) and [Qwen3.5 4B GGUF](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) handle visual reasoning.
-- [Whisper medium.en](https://huggingface.co/Systran/faster-whisper-medium.en) and Silero VAD handle English speech. [OpenAI's Whisper code and weights](https://github.com/openai/whisper#license) and [SYSTRAN's faster-whisper implementation](https://github.com/SYSTRAN/faster-whisper/blob/master/LICENSE) are MIT licensed. Kite runs speech recognition locally.
+- [Whisper Large v3 Turbo](https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo) and Silero VAD handle English speech. [OpenAI's Whisper code and weights](https://github.com/openai/whisper#license) and [SYSTRAN's faster-whisper implementation](https://github.com/SYSTRAN/faster-whisper/blob/master/LICENSE) are MIT licensed. Kite runs speech recognition locally.
 - [Piper](https://github.com/OHF-Voice/piper1-gpl) and the [Lessac English voice](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/lessac/medium) speak replies.
 - PySide6 draws the Windows UI and companion. Windows UI Automation and local OCR identify controls.
 
@@ -90,7 +96,7 @@ To exercise the recognition path after setup, run the optional speech tests. The
 
 ```powershell
 $env:KITE_TEST_SPEECH = '1'
-.\.venv\Scripts\python.exe -m pytest -q tests/test_window_speech.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_window_speech.py tests/test_launch_speech.py
 ```
 
 Feedback is welcome. Include the app, an example command, what Kite heard and what happened. Remove personal information. Never attach private screenshots or recordings.
