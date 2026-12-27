@@ -325,3 +325,71 @@ def is_question(q):
             re.I,
         )
     )
+
+
+def calculator_sequence(query, nodes):
+    """Map spoken arithmetic onto the actual calculator keys. Never evaluate user text."""
+    if not any(n.uid == "num7Button" for n in nodes) or not any(n.uid == "equalButton" for n in nodes):
+        return None
+    expr = strip_request(query).lower().rstrip(".?!")
+    math_mode = bool(re.match(r"^(?:what is|what\'s|calculate|compute|add|work out)\s+", expr))
+    expr = re.sub(r"^(?:what is|what\'s|calculate|compute|work out)\s+", "", expr)
+    expr = re.sub(r"(\d)\s*[x×]\s*(\d)", r"\1 times \2", expr)
+    expr = (
+        expr.replace("÷", " divide ")
+        .replace("=", " equals ")
+        .replace("+", " plus ")
+        .replace("-", " minus ")
+        .replace("*", " times ")
+        .replace("/", " divide ")
+    )
+    expr = re.sub(
+        r"\b(?:and then|and|then|tap|press|click|on|the|hit|key|button|please)\b|[,\s]+", " ", expr
+    )
+    expr = (
+        " ".join(expr.split())
+        .replace("multiplied by", "times")
+        .replace("divided by", "divide")
+        .replace("multiply by", "times")
+    )
+    if not expr:
+        return None
+    keys = []
+    ops = {
+        "plus": "plusButton",
+        "minus": "minusButton",
+        "times": "multiplyButton",
+        "divide": "divideButton",
+        "equals": "equalButton",
+        "equal": "equalButton",
+        "clear": "clearButton",
+        "point": "decimalSeparatorButton",
+    }
+
+    def digit(n):
+        return f"num{n}Button"
+
+    for word in expr.split():
+        if word in NUMBERS:
+            word = str(NUMBERS.index(word))
+        if word in ops:
+            keys.append(ops[word])
+        elif re.fullmatch(r"\d+(?:\.\d+)?", word):
+            keys.extend(digit(char) if char != "." else "decimalSeparatorButton" for char in word)
+        else:
+            return None
+    if not keys:
+        return None
+    if math_mode:
+        if not any(i in keys for i in ["plusButton", "minusButton", "multiplyButton", "divideButton"]):
+            return None
+        if keys[-1] != "equalButton":
+            keys.append("equalButton")
+        if keys[0] != "clearButton":
+            keys.insert(0, "clearButton")
+    elif not re.match(r"^(?:click|press|tap|hit|clear)\b", norm(query)) and "equalButton" not in keys:
+        return None
+    mapping = {n.uid: n for n in nodes if n.role == "button"}
+    if not all(k in mapping for k in keys):
+        return None
+    return Plan([Step("click", node=mapping[k]) for k in keys], source="Calculator").check()
