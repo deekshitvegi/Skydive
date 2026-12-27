@@ -90,6 +90,24 @@ class Options(QDialog):
             pass
         self.devices.setCurrentIndex(max(0, self.devices.findData(w.dev)))
         col.addWidget(self.devices)
+        self.capture_mode = combo(["Hands-free · F9 optional", "Hold F9 only"], "")
+        self.capture_mode.setCurrentIndex(int(w.voice.hold_only))
+        row = box(row=True)
+        row.addWidget(label("While listening"))
+        row.addWidget(self.capture_mode, 1)
+        col.addLayout(row)
+        self.vocabulary = QLineEdit()
+        self.vocabulary.setAccessibleName("Custom speech words")
+        self.vocabulary.setText(w.voice.custom)
+        self.vocabulary.setMaxLength(160)
+        self.vocabulary.setPlaceholderText("Names separated by commas")
+        self.vocabulary.setStyleSheet(
+            "background:white;border:1px solid #CDDAEB;border-radius:7px;padding:6px 8px;font-size:14px;color:#223A66"
+        )
+        row = box(row=True)
+        row.addWidget(label("Custom words"))
+        row.addWidget(self.vocabulary, 1)
+        col.addLayout(row)
         line = box(row=True)
         line.addWidget(label("Pause before sending"))
         self.pause = combo(
@@ -162,6 +180,12 @@ class Live(QWidget):
         self.brain.controls_only = self.cfg.value("direct_only", False, type=bool)
         self.voice = VoiceHost(self.audio.emit)
         self.voice.native = self.cfg.value("native", False, type=bool)
+        self.voice.hold_only = self.cfg.value("hold_only", False, type=bool)
+        self.voice.custom = self.cfg.value("words", "", type=str)
+        self.last_heard = ""
+        self.alternate = ""
+        self.f9_available = False
+        self.correction_active = False
         self.follow = True
         self.shared = False
         self.listing_apps = False
@@ -356,6 +380,14 @@ class Live(QWidget):
         self.heard.setMaximumHeight(47)
         self.heard.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         talk.addWidget(self.heard, 1)
+        self.edit_last = button(
+            "Edit words",
+            self.correct_words,
+            "suggest",
+            tip="Edit the last transcript without speaking again",
+        )
+        talk.addWidget(self.edit_last)
+        self.edit_last.hide()
         main.addLayout(talk)
         bar = surface()
         entry = box(bar, row=True, pad=(14, 8, 10, 8), space=10)
@@ -489,6 +521,8 @@ class Live(QWidget):
         if self.voice.native != chosen_native or self.replies != chosen_replies:
             self.mute()
         self.voice.native = chosen_native
+        self.voice.hold_only = bool(dlg.capture_mode.currentIndex())
+        self.voice.custom = dlg.vocabulary.text().strip()
         self.replies = chosen_replies
         self.dev = dlg.devices.currentData()
         self.pause_ms = (450, 670, 1100)[dlg.pause.currentIndex()]
@@ -506,6 +540,8 @@ class Live(QWidget):
             ("review", self.review_all),
             ("light", self.light),
             ("native", self.voice.native),
+            ("hold_only", self.voice.hold_only),
+            ("words", self.voice.custom),
             ("replies", self.replies),
             ("direct_only", self.brain.controls_only),
         ]:
@@ -644,6 +680,7 @@ class Live(QWidget):
 
     def change_target(self):
         self.speech_queue.clear()
+        self.voice.set_context("")
         self.cancel_action(False)
         self.epoch += 1
         if self.feed:
@@ -696,6 +733,8 @@ class Live(QWidget):
         )
         win.run_thread(self.feed.run)
         app = win.process_name(t).lower()
+        term = "youtube" if native.youtube(t) else (native.app_name(t) or app).casefold()
+        self.voice.set_context(term)
         if native.app_name(t) == "Codex":
             self.examples(["Minimize Codex", "Show numbers", "What do you see?"])
         elif native.youtube(t):
@@ -800,6 +839,8 @@ class Live(QWidget):
             )
 
     def stop_all(self, *_):
+        if self.correction_active and self.editor:
+            self.editor.reject()
         self.shared = False
         self.follow = True
         self.listing_apps = False
@@ -823,6 +864,44 @@ class Live(QWidget):
         if command:
             self.entry.clear()
             self.command(command)
+
+    def correct_words(self):
+        """Edit a recognized request without replacing the user's unsent draft."""
+        if not self.last_heard or self.correction_active:
+            return
+        self.cancel_action(False)
+        self.speech_queue.clear()
+        self.correction_active = True
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Edit voice command")
+        dlg.setMinimumWidth(504)
+        col = box(dlg, space=12, pad=18)
+        col.addWidget(label("Check the words, then run the command.", BOLD))
+        request = QLineEdit(self.last_heard)
+        request.setMaxLength(720)
+        request.setStyleSheet(
+            "border:1px solid #C7D4E5;border-radius:8px;padding:10px;color:#1E3354;background:white;"
+        )
+        request.setAccessibleName("Corrected command")
+        col.addWidget(request)
+        if self.alternate:
+            alt = self.alternate
+            col.addWidget(button("Use “" + alt[:52] + "”", lambda: request.setText(alt)))
+        line = box(row=True)
+        line.addStretch()
+        line.addWidget(button("Cancel", dlg.reject, "flat"))
+        go = button("Run command", dlg.accept, "primary")
+        go.setDefault(True)
+        line.addWidget(go)
+        col.addLayout(line)
+        request.selectAll()
+        prior = self.stop
+        self.editor = dlg
+        accepted = dlg.exec() == QDialog.Accepted
+        self.editor = None
+        self.correction_active = False
+        if accepted and request.text().strip() and (prior is not self.stop or not prior.is_set()):
+            self.command(request.text().strip())
 
     def labels(self):
         if self.view.marks:
@@ -1166,7 +1245,13 @@ class Live(QWidget):
     def ask_to_repeat(self, raw):
         self.speech_queue.clear()
         hint = window_intent.hint(raw)
-        self.complete("Please repeat", f"I heard “{raw}”. No action taken.\n\n{hint}")
+        if self.active_voice and self.last_heard:
+            self.complete(
+                "Check the words",
+                f"I heard “{raw}”. No action taken.\n\nChoose Edit words to fix it without repeating yourself.\n\n{hint}",
+            )
+        else:
+            self.complete("Please repeat", f"I heard “{raw}”. No action taken.\n\n{hint}")
 
     def request_window_action(self, control):
         """Bind an explicit app command once. Never infer it from screenshot contents."""
@@ -1383,11 +1468,39 @@ class Live(QWidget):
             return
         if kind == "launch":
             title, t, rest = value
+            try:
+                if not apps.is_app(self.launch_key, t):
+                    raise Halt("The selected app changed.")
+                apps.activate(t)
+            except (Halt, OSError):
+                self.complete("App unavailable", "That window changed while opening. Please try again.")
+                return
+            # Windows posts the foreground transition to the other UI thread.
+            # Poll without freezing Qt or attempting to take focus a second time.
+            until = time.monotonic() + 1.2
+
+            def settle():
+                if (
+                    self.closed
+                    or self.stop.is_set()
+                    or self.cancel.is_set()
+                    or (epoch, turn) != (self.epoch, self.turn)
+                ):
+                    return
+                if gui.GetForegroundWindow() != t.hwnd and time.monotonic() < until:
+                    QTimer.singleShot(32, settle)
+                else:
+                    self.on_event(epoch, turn, "activated", value)
+
+            QTimer.singleShot(20, settle)
+            return
+        if kind == "activated":
+            title, t, rest = value
             key = self.launch_key
             try:
                 if not apps.is_app(key, t):
                     raise Halt("The selected app changed. No input was sent.")
-                foreground = apps.activate(t)
+                foreground = gui.GetForegroundWindow() == t.hwnd and native.valid(t, False)
                 self.connect_app(title, t)
             except (Halt, OSError):
                 self.complete("App unavailable", "That window changed while opening. Please try again.")
@@ -1406,7 +1519,12 @@ class Live(QWidget):
                 turn = self.turn
 
                 def resume():
-                    if self.epoch == epoch and self.turn == turn and self.target:
+                    if (
+                        self.epoch == epoch
+                        and self.turn == turn
+                        and self.target == t
+                        and gui.GetForegroundWindow() == t.hwnd
+                    ):
                         self.command(rest, self.active_voice)
 
                 QTimer.singleShot(360, resume)
@@ -1552,6 +1670,10 @@ class Live(QWidget):
         self.talking = False
         self.mic_ready = False
         self.fragment = ""
+        self.f9_available = False
+        self.last_heard = self.alternate = ""
+        self.edit_last.hide()
+        self.heard.setToolTip("")
         self.level.setValue(0)
         self.buddy.level = 0
         self.mini.buddy.level = 0
@@ -1560,6 +1682,8 @@ class Live(QWidget):
 
     def on_audio(self, serial, kind, value):
         if self.closed or self.voice.serial != serial:
+            return
+        if self.correction_active and kind in ("partial", "final", "start", "decoding", "noise"):
             return
         if kind == "voice_error":
             self.heard.setText(value)
@@ -1579,8 +1703,21 @@ class Live(QWidget):
             channels = f" · {value[2]} ch" if len(value) > 2 else ""
             self.mic.setToolTip(f"{value[0]} · {value[1]} Hz{channels}. Click to pause.")
             self.update_mood()
+        if kind == "shortcut":
+            self.f9_available = bool(value)
+            if self.f9_available:
+                self.heard.setText(
+                    "Hold F9 while speaking, then release."
+                    if self.voice.hold_only
+                    else "Listening hands-free · Hold F9 for a longer command."
+                )
+                self.mic.setToolTip(self.mic.toolTip() + " F9 holds a phrase together.")
         if kind == "primed" and self.mic_ready and self.utterance == 0:
-            self.heard.setText("Listening in English · Say “Can you hear me?”")
+            self.heard.setText(
+                "Hold F9 while speaking, then release."
+                if self.voice.hold_only
+                else "Listening hands-free · Say “Open Google Chrome”"
+            )
         if kind == "start":
             self.utterance = value
             self.heard.setText("Hearing you…")
@@ -1601,7 +1738,7 @@ class Live(QWidget):
             self.mute()
             self.heard.setText(value)
         if kind in ("partial", "final"):
-            token, text, certain, duration = value
+            token, text, certain, duration = value[:4]
             if kind == "partial":
                 if text and token == self.utterance:
                     self.heard.setText(text + " …")
@@ -1626,7 +1763,9 @@ class Live(QWidget):
                 text = self.fragment + " " + text
                 certain = certain and self.fragment_certain
             self.fragment = ""
-            if continuation(text):
+            from .utterance import can_join
+
+            if continuation(text) or can_join(text):
                 self.fragment = text.rstrip(" ,.?!")
                 self.fragment_time = time.monotonic()
                 self.fragment_certain = certain
@@ -1634,6 +1773,9 @@ class Live(QWidget):
                 return
             self.heard.setText("Heard  ·  " + text)
             self.heard.setToolTip(f"English · {duration * 1000:.0f} ms decode")
+            self.last_heard = text
+            self.alternate = value[4] if len(value) > 4 else ""
+            self.edit_last.show()
             if norm(text) in (
                 "thanks",
                 "thank you",
@@ -1647,6 +1789,14 @@ class Live(QWidget):
                 self.say("I’m here.")
                 return
             safe_open = open_request(text)
+            if self.alternate and not safe_open:
+                self.cancel_action(False)
+                self.speech_queue.clear()
+                self.complete(
+                    "Two possible readings",
+                    f"I heard “{text}”.\n\nDid you mean “{self.alternate}”? Open Edit words to choose. Nothing ran.",
+                )
+                return
             if safe_open and not safe_open[1]:
                 certain = True
             if not certain and norm(text) not in ("stop", "stop listening", "cancel"):
@@ -1654,7 +1804,7 @@ class Live(QWidget):
                 self.speech_queue.clear()
                 self.set_state(
                     "Please repeat",
-                    f"I heard “{text}”. No action taken. Please repeat it or type the command.",
+                    f"I heard “{text}”. No action taken. Use Edit words to correct the command.",
                 )
 
                 return

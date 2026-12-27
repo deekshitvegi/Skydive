@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from kite import apps
-from kite.intent import strip_request, open_request, parse
+from kite.intent import open_request, parse, strip_request
 from kite.windows import Halt
 
 

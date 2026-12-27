@@ -10,12 +10,14 @@ from .windows import run_thread
 def worker(channel, commands):
     from .replies import Speaker
     from .speech import Ear, Listening
+    from .utterance import vocabulary
 
     speaker = Speaker(lambda tag, data: channel.put((tag, data)))
     ear = Ear()
     stream = None
     speaking_in = False
     suppress = True
+    detailed = False
 
     def announce(tag, payload):
         nonlocal speaking_in
@@ -31,6 +33,8 @@ def worker(channel, commands):
                     channel.put(("noise", token))
                 return
             payload = (token, result.text, result.certain, result.seconds)
+            if detailed:
+                payload += (result.alternative,)
         channel.put((tag, payload))
 
     try:
@@ -40,11 +44,18 @@ def worker(channel, commands):
                 break
             if op == "native":
                 speaker.native = bool(value)
+            if op == "vocabulary":
+                context, custom = value
+                ear.terms = vocabulary(context, custom)
             if op == "listen":
-                dev, pause, suppress, play = value
+                detailed = len(value) > 4
+                dev, pause, suppress, play = value[:4]
+                hold_only = value[4] if detailed else False
                 if stream:
                     stream.stop()
                 stream = Listening(ear, announce, speaker.echo.filter if suppress else None, dev, pause)
+                stream.hold_only = hold_only
+                stream.shortcuts = detailed
                 stream.start()
                 if play:
                     speaker.warm()
@@ -67,6 +78,9 @@ class VoiceHost:
         self.listening = False
         self.last_use = 0
         self.native = False
+        self.context = ""
+        self.custom = ""
+        self.hold_only = False
 
     def ensure(self):
         if self.proc and self.proc.is_alive():
@@ -99,7 +113,15 @@ class VoiceHost:
     def listen(self, dev, pause, suppress, replies):
         self.ensure()
         self.listening = True
-        self.commands.put(("listen", (dev, pause, suppress, replies)))
+        self.commands.put(("vocabulary", (self.context, self.custom)))
+        self.commands.put(("listen", (dev, pause, suppress, replies, self.hold_only)))
+
+    def set_context(self, name):
+        if name == self.context:
+            return
+        self.context = name
+        if self.listening and self.proc and self.proc.is_alive():
+            self.commands.put(("vocabulary", (self.context, self.custom)))
 
     def speak(self, message):
         self.ensure()
