@@ -99,12 +99,24 @@ class Options(QDialog):
         line.addStretch()
         line.addWidget(self.pause)
         col.addLayout(line)
-        self.headphones = checkbox("Listen during replies (use headphones)", w.headphones)
+        self.headphones = checkbox("Using headphones (disable playback echo filter)", w.headphones)
         col.addWidget(self.headphones)
         self.review = checkbox("Ask before every action plan", w.review_all)
         col.addWidget(self.review)
-        self.light = checkbox("Unload vision after each answer to save RAM", w.light)
-        col.addWidget(self.light)
+        voice_line = box(row=True)
+        voice_line.addWidget(label("Spoken replies"))
+        self.output = combo(["Kite voice", "Windows voice", "Off"], "")
+        self.output.setCurrentIndex(2 if not w.replies else int(w.voice.native))
+        voice_line.addWidget(self.output, 1)
+        col.addLayout(voice_line)
+        line = box(row=True)
+        line.addWidget(label("Vision"))
+        self.vision = combo(
+            ["Auto · unload after 90s", "Unload after each answer", "Controls only · no Qwen"], ""
+        )
+        self.vision.setCurrentIndex(2 if w.brain.controls_only else 1 if w.light else 0)
+        line.addWidget(self.vision, 1)
+        col.addLayout(line)
         col.addWidget(
             label("Audio stays local. Stopping releases the microphone and speech model.", MUTED, True)
         )
@@ -147,7 +159,9 @@ class Live(QWidget):
         self.replies = self.cfg.value("replies", True, type=bool)
         self.setWindowIcon(icon(self.name))
         self.brain = planner.Intelligence()
+        self.brain.controls_only = self.cfg.value("direct_only", False, type=bool)
         self.voice = VoiceHost(self.audio.emit)
+        self.voice.native = self.cfg.value("native", False, type=bool)
         self.epoch = 0
         self.turn = 0
         self.target = None
@@ -192,7 +206,10 @@ class Live(QWidget):
         self.stop_shortcut.activated.connect(self.stop_all)
         self.metrics()
         self.last_interaction = time.monotonic()
-        self.set_state("Ready", "Select an app or say “Open Calculator”.")
+        self.set_state(
+            "Ready",
+            "Click Listen once. Say “Can you hear me?” to check the mic, or “Open Calculator” to start.\n\nFor an open app, say “Use window one” or click its name.",
+        )
         self.update_controls()
         self.entry.setFocus()
 
@@ -348,7 +365,7 @@ class Live(QWidget):
             proc = win.process_name(t)
             if not proc:
                 continue
-            row = QListWidgetItem(glyph("window"), title[:87])
+            row = QListWidgetItem(glyph("window"), f"{self.apps.count() + 1}    {title[:78]}")
             row.setData(Qt.UserRole, (title, t))
             row.setToolTip(title + "  ·  " + proc)
             self.apps.addItem(row)
@@ -429,11 +446,20 @@ class Live(QWidget):
         self.name = dlg.name
         self.motion = dlg.motion.isChecked()
         restart = self.voice.listening
+        chosen_native = dlg.output.currentIndex() == 1
+        chosen_replies = dlg.output.currentIndex() != 2
+        if self.voice.native != chosen_native or self.replies != chosen_replies:
+            self.mute()
+        self.voice.native = chosen_native
+        self.replies = chosen_replies
         self.dev = dlg.devices.currentData()
         self.pause_ms = (450, 670, 1100)[dlg.pause.currentIndex()]
         self.headphones = dlg.headphones.isChecked()
         self.review_all = dlg.review.isChecked()
-        self.light = dlg.light.isChecked()
+        self.light = dlg.vision.currentIndex() == 1
+        self.brain.controls_only = dlg.vision.currentIndex() == 2
+        if self.light or self.brain.controls_only:
+            self.brain.release()
         for key, val in [
             ("mascot", self.name),
             ("motion", self.motion),
@@ -441,6 +467,9 @@ class Live(QWidget):
             ("headphones", self.headphones),
             ("review", self.review_all),
             ("light", self.light),
+            ("native", self.voice.native),
+            ("replies", self.replies),
+            ("direct_only", self.brain.controls_only),
         ]:
             self.cfg.setValue(key, val)
         for b in (self.buddy, self.mini.buddy):
@@ -451,6 +480,7 @@ class Live(QWidget):
         if restart:
             self.mute()
             self.listen()
+        self.update_controls()
 
     def toggle_sound(self):
         self.replies = not self.replies
@@ -488,6 +518,34 @@ class Live(QWidget):
         pair = item.data(Qt.UserRole)
         if pair and not self.target:
             self.connect_app(*pair)
+
+    def pick_foreground(self):
+        """Use the active non-Kite window or wait for an explicit switch, once."""
+        self.change_target()
+        self.arm()
+        self.phase = "picking"
+        self.pick_deadline = time.monotonic() + 12
+        self.set_state(
+            "Switch to an app",
+            "Bring the window you want to the front within 12 seconds. I'll stay with it until you switch targets.",
+        )
+        self.update_controls()
+        self.check_foreground()
+
+    def check_foreground(self):
+        if self.phase != "picking" or self.stop.is_set():
+            return
+        current = gui.GetForegroundWindow()
+        if current and current not in (int(self.winId()), int(self.mini.winId())):
+            match = next(((title, t) for title, t in win.windows() if t.hwnd == current), None)
+            if match:
+                self.connect_app(*match)
+                return
+        if time.monotonic() > self.pick_deadline:
+            self.cancel_action(False)
+            self.set_state("No window selected", "Try “Use window one” or say the name of the window.")
+        else:
+            QTimer.singleShot(180, self.check_foreground)
 
     def change_target(self):
         self.cancel_action(False)
@@ -748,13 +806,126 @@ class Live(QWidget):
         self.started = time.perf_counter()
         self.request = q
         self.last_interaction = time.monotonic()
+        if key in (
+            "can you hear me",
+            "hear me",
+            "hear me now",
+            "can you hear me now",
+            "are you listening",
+            "are you there",
+            "test microphone",
+            "test mic",
+            "test my mic",
+            "microphone check",
+            "mic check",
+            "hello",
+            "hi",
+            "hello kite",
+            "hi kite",
+            "how are you",
+            "say hello",
+            "say hi",
+            "are you working",
+            "testing",
+            "test",
+        ):
+            msg = (
+                "Yes, I can hear you. What would you like to do?"
+                if from_voice
+                else (
+                    "The microphone is listening."
+                    if self.mic_ready
+                    else "I'm here. Select Listen for voice commands."
+                )
+            )
+            self.complete("Ready", msg, msg)
+            return
+        if key in (
+            "help",
+            "what can you do",
+            "how do i use this",
+            "what do you do",
+            "how does this work",
+            "why select a window",
+            "why do i have to select a window",
+            "select a window",
+            "select a window first",
+            "choose a window",
+            "which window",
+            "choose window",
+        ):
+            msg = "I use one app at a time so clicks go to the right place. Say “Open Calculator”, “Use window one”, or “Use this window” and switch to the app you want."
+            self.complete("Window help", msg, msg)
+            return
+        if key in (
+            "use this window",
+            "use the current window",
+            "use the active window",
+            "use my current window",
+            "use current window",
+            "use active window",
+            "select this window",
+            "select current window",
+            "select the active window",
+            "use this app",
+            "use my screen",
+            "see my screen",
+            "use the next window",
+            "choose next window",
+        ):
+            self.pick_foreground()
+            return
+        number = re.fullmatch(
+            r"(?:(?:choose|select|use|open|switch to|connect to) )?(?:window|app)(?: number)? (\d+|[a-z]+)",
+            key,
+        )
+        if number:
+            from .intent import NUMBERS
+
+            value = number[1]
+            idx = NUMBERS.index(value) if value in NUMBERS else int(value) if value.isdigit() else 0
+            if 0 < idx <= self.apps.count():
+                item = self.apps.item(idx - 1).data(Qt.UserRole)
+                if (
+                    item
+                    and gui.IsWindow(item[1].hwnd)
+                    and gui.GetWindowText(item[1].hwnd)[:110] == item[0]
+                ):
+                    self.connect_app(*item)
+                    if from_voice:
+                        self.say("Connected.")
+                    return
+            self.change_target()
+            self.complete(
+                "Choose again",
+                "I refreshed the window numbers. Choose one from this list.",
+                "Choose a number from the window list.",
+            )
+            return
+        if (
+            not self.target
+            and re.fullmatch(r"(?:calculate|compute|what is|what s) [a-z\d ]+", key)
+            and re.search(r"\b(plus|minus|times|divided by|multiplied by|divide by)\b", key)
+        ):
+            self.launch("calculator", q)
+            return
         if key in ("mini mode", "minimize kite", "hide kite", "compact mode"):
             self.compact()
             return
         if key in ("show kite", "show controls", "expand kite"):
             self.restore()
             return
-        if key in ("change window", "switch window", "switch app", "choose app", "show apps"):
+        if key in (
+            "change window",
+            "switch window",
+            "switch app",
+            "choose app",
+            "show apps",
+            "list windows",
+            "show windows",
+            "show me my windows",
+            "list apps",
+        ):
             self.change_target()
             self.restore()
             return
@@ -785,9 +956,17 @@ class Live(QWidget):
                 return
             self.launch(launch[1].replace(" ", "").lower(), rest)
             return
-        swap = re.fullmatch(r"(?:switch to|use|show me|open|go to|select window)\s+(.+)", q, re.I)
+        swap = re.fullmatch(
+            r"(?:switch to|use|show me|open|go to|select window|connect to|select)\s+(.+)", q, re.I
+        )
         if swap and confident:
-            keyword = norm(swap[1])
+            keyword = norm(swap[1]).removeprefix("the ").removesuffix(" window")
+            keyword = {
+                "google chrome": "chrome",
+                "microsoft edge": "msedge",
+                "visual studio code": "code",
+                "file explorer": "explorer",
+            }.get(keyword, keyword)
             hits = [
                 (title, t)
                 for title, t in win.windows()
@@ -800,8 +979,10 @@ class Live(QWidget):
                 self.set_state("Pick a window", "Several windows match. Click the one you want.")
                 return
         if not self.target or not self.feed:
-            self.set_state("Pick an app", "Click an open window first, or say “Open Calculator”.")
-            self.say("Choose a window first.")
+            message = "For a click or screen question, name an app first. Try “Use window one”, “Use this window” or “Open Calculator”."
+            self.set_state("Choose by voice", message)
+            if from_voice:
+                self.say("Which app? Say use window one, or name the app.")
             return
         self.phase = "planning"
         self.set_state("Finding controls…", q)
@@ -1029,7 +1210,11 @@ class Live(QWidget):
             and now - self.voice.last_use > 45
         ):
             self.voice.stop()
-        if self.brain.pid and not self.brain.active and now - self.brain.last > 90:
+        if (
+            self.brain.pid
+            and not self.brain.active
+            and (now - self.brain.last > 90 or self.light or self.brain.controls_only)
+        ):
             self.brain.release()
         ram, private = memory_mb(
             os.getpid(), self.brain.pid, self.voice.proc.pid if self.voice.proc else None
@@ -1086,7 +1271,8 @@ class Live(QWidget):
         if kind == "open":
             self.mic_ready = True
             self.heard.setText("Listening in English. The first command may take a moment.")
-            self.mic.setToolTip(f"{value[0]} · {value[1]} Hz. Click to pause.")
+            channels = f" · {value[2]} ch" if len(value) > 2 else ""
+            self.mic.setToolTip(f"{value[0]} · {value[1]} Hz{channels}. Click to pause.")
             self.update_mood()
         if kind == "start":
             self.utterance = value
