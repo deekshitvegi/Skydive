@@ -38,7 +38,7 @@ def sensitive(s):
 def continuation(text):
     return bool(
         re.search(
-            r"\b(?:and|then|to|and then|followed by|in the|click on|click the|type in|can you|could you|please|i want you to|press the|write the|put the|scroll to|click|type|press|select the|open the)$",
+            r"\b(?:and|then|to|and then|followed by|in the|click on the|click on|click the|on the|into the|please click on|type in|can you|could you|please|i want you to|press the|write the|put the|scroll to|click|type|press|select the|open the)$",
             norm(text),
         )
     )
@@ -55,17 +55,17 @@ class Node:
 
     @property
     def point(self):
-        l, t, r, b = self.box
-        return (l + r) // 2, (t + b) // 2
+        x0, t, r, b = self.box
+        return (x0 + r) // 2, (t + b) // 2
 
     def contains(self, p):
-        l, t, r, b = self.box
-        return l <= p[0] < r and t <= p[1] < b
+        x0, t, r, b = self.box
+        return x0 <= p[0] < r and t <= p[1] < b
 
     @property
     def area(self):
-        l, t, r, b = self.box
-        return (r - l) * (b - t)
+        x0, t, r, b = self.box
+        return (r - x0) * (b - t)
 
     @property
     def readable(self):

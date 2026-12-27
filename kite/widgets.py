@@ -86,7 +86,7 @@ def glyph(key, color="#304E8C"):
 def box(parent=None, row=False, space=8, pad=0):
     b = (QHBoxLayout if row else QVBoxLayout)(parent)
     b.setSpacing(space)
-    b.setContentsMargins(*((pad,) * 4 if type(pad) == int else pad))
+    b.setContentsMargins(*((pad,) * 4 if isinstance(pad, int) else pad))
     return b
 
 
@@ -97,11 +97,11 @@ def surface(name="surface"):
 
 
 def label(text, style="", wrap=False):
-    l = QLabel(text)
-    l.setTextFormat(Qt.PlainText)
-    l.setWordWrap(wrap)
-    l.setStyleSheet(style)
-    return l
+    widget = QLabel(text)
+    widget.setTextFormat(Qt.PlainText)
+    widget.setWordWrap(wrap)
+    widget.setStyleSheet(style)
+    return widget
 
 
 def button(title, fn, kind="", symbol="", tip=""):

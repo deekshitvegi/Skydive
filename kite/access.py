@@ -92,14 +92,14 @@ def _label_fields(items):
     for ix, (node, el) in enumerate(items):
         if node.role not in ("field", "document") or node.label:
             continue
-        l, t, r, b = node.box
+        x0, t, r, b = node.box
         nearby = []
         for lab in labels:
             x, y, xx, yy = lab.box
-            if 0 <= t - yy <= 50 and abs(x - l) < 70:
-                nearby.append((abs(x - l) + t - yy, lab.label))
-            elif 0 <= l - xx <= 72 and abs((y + yy) - (t + b)) < 42:
-                nearby.append((l - xx + abs(y + yy - t - b) / 2, lab.label))
+            if 0 <= t - yy <= 50 and abs(x - x0) < 70:
+                nearby.append((abs(x - x0) + t - yy, lab.label))
+            elif 0 <= x0 - xx <= 72 and abs((y + yy) - (t + b)) < 42:
+                nearby.append((x0 - xx + abs(y + yy - t - b) / 2, lab.label))
         first = min(nearby)[1] if nearby else "Editor" if node.role == "document" else "Text field"
         items[ix] = (replace(node, label=first), el)
 
@@ -118,8 +118,8 @@ def read(t):
                 continue
             rect = el.CachedBoundingRectangle
             box = rect.left - left, rect.top - top, rect.right - left, rect.bottom - top
-            l, y, r, b = box
-            if r - l < 5 or b - y < 5 or not (0 < (l + r) // 2 < width and 0 < (b + y) // 2 < height):
+            x0, y, r, b = box
+            if r - x0 < 5 or b - y < 5 or not (0 < (x0 + r) // 2 < width and 0 < (b + y) // 2 < height):
                 continue
             uid = el.CachedAutomationId or ""
             if uid in ("Close", "SystemMenuBar", "Minimize-Restore", "Maximize-Restore"):

@@ -8,7 +8,7 @@ import win32api
 import win32con as wc
 import win32gui as g
 
-from .windows import KEYS, D, I, U, abort, bind, capture, check_frame, down, escape, root, safe_point
+from .windows import INT, KEYS, D, U, abort, bind, capture, check_frame, down, escape, root, safe_point
 
 
 class Mouse(c.Structure):
@@ -34,7 +34,7 @@ class Input(c.Structure):
     _fields_ = [("kind", D), ("payload", Part)]
 
 
-send = bind(U, "SendInput", w.UINT, w.UINT, c.POINTER(Input), I)
+send = bind(U, "SendInput", w.UINT, w.UINT, c.POINTER(Input), INT)
 assert c.sizeof(Input) == (40 if c.sizeof(c.c_void_p) == 8 else 28)
 
 

@@ -26,7 +26,7 @@ def bind(d, name, ret, *args):
 
 
 H = w.HANDLE
-I = c.c_int
+INT = c.c_int
 D = w.DWORD
 P = c.c_void_p
 dcNew = bind(G, "CreateCompatibleDC", H, H)
@@ -35,7 +35,7 @@ select = bind(G, "SelectObject", H, H, H)
 dispose = bind(G, "DeleteObject", w.BOOL, H)
 dib = bind(G, "CreateDIBSection", H, H, P, D, c.POINTER(P), H, D)
 printWindow = bind(U, "PrintWindow", w.BOOL, H, H, w.UINT)
-asyncDown = bind(U, "GetAsyncKeyState", c.c_short, I)
+asyncDown = bind(U, "GetAsyncKeyState", c.c_short, INT)
 isHung = bind(U, "IsHungAppWindow", w.BOOL, H)
 root = bind(U, "GetAncestor", H, H, w.UINT)
 getFocusInfo = bind(U, "GetGUIThreadInfo", w.BOOL, D, P)
@@ -223,7 +223,7 @@ KEYS = {
 }
 RISK = re.compile(
     r"\b(?:password|passcode|sign in|2fa|log in|one.time code|credit card|pay now|buy now|place order|send money|delete|uninstall|transfer funds|submit payment|publish|post now|confirm purchase)\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 # No command text is ever interpreted as a path or executable name.
