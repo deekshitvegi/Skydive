@@ -38,6 +38,8 @@ def worker(channel, commands):
             op, value = commands.get()
             if op == "quit":
                 break
+            if op == "native":
+                speaker.native = bool(value)
             if op == "listen":
                 dev, pause, suppress, play = value
                 if stream:
@@ -64,6 +66,7 @@ class VoiceHost:
         self.serial = 0
         self.listening = False
         self.last_use = 0
+        self.native = False
 
     def ensure(self):
         if self.proc and self.proc.is_alive():
@@ -74,6 +77,7 @@ class VoiceHost:
         self.commands = ctx.Queue()
         self.proc = ctx.Process(target=worker, args=(channel, self.commands), daemon=True)
         self.proc.start()
+        self.commands.put(("native", self.native))
         self.last_use = time.monotonic()
 
         def pump(serial, p):

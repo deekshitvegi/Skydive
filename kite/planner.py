@@ -77,10 +77,13 @@ class Intelligence:
         self.stop = False
         self.active = 0
         self.last = 0.0
+        self.controls_only = False
 
     def ask(self, notify, cancel, *args, **kwargs):
         from .inference import Vision
 
+        if self.controls_only:
+            abort("Controls only is on. Name a visible control or enable vision in settings.")
         with self.guard:
             if cancel.is_set() or self.stop:
                 raise InterruptedError
@@ -97,6 +100,8 @@ class Intelligence:
             finally:
                 self.active -= 1
                 self.last = time.monotonic()
+                if cancel.is_set() or self.controls_only:
+                    self.release()
 
     def release(self, force=False):
         if force:
@@ -137,6 +142,32 @@ def from_json(raw, items):
     return Plan(steps, review=True, source="Qwen").check()
 
 
+def direct_answer(query, nodes):
+    """Answer literal interface questions using the selected window's own data."""
+    q = norm(query)
+    display = next((n.label for n in nodes if n.uid == "CalculatorResults"), "")
+    if (
+        display
+        and re.search(r"\b(result|display|answer|number on|what does it say|what s on screen)\b", q)
+        and not re.search(r"\b(how|why|add|what if|times|plus|minus|divide|color|previous)\b", q)
+    ):
+        return display
+    if re.fullmatch(
+        r"(?:list|show|read|what|which)(?: me)?(?: the)? (?:visible |available )?(?:buttons|controls|options)(?: are there| can you see| are available| on screen)?",
+        q,
+    ):
+        names = list(
+            dict.fromkeys(
+                n.label
+                for n in access.numbered(nodes)
+                if n.role in ("button", "tab", "checkbox", "radio") and len(n.label) <= 38
+            )
+        )
+        if names:
+            return "Visible controls include " + ", ".join(names[:12]) + "."
+    return ""
+
+
 def build(t, request, frame, brain, notify, cancel, numbered=None):
     query = strip_request(request)
     if not query:
@@ -153,6 +184,9 @@ def build(t, request, frame, brain, notify, cancel, numbered=None):
     calc = calculator_sequence(query, nodes)
     if calc:
         return calc
+    instant = direct_answer(query, nodes)
+    if instant:
+        return Plan(answer=instant, source="Windows")
     if is_question(query):
         return Plan(answer=ask(QA, query, frame, False, 152, 1120), source="Qwen")
     if cancel.is_set():

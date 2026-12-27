@@ -13,6 +13,30 @@ import soxr
 from .inference import ROOT
 
 
+class NativeVoice:
+    """Synthesize to memory so the Windows voice shares the same interrupt and echo handling."""
+
+    def __init__(self):
+        import pythoncom
+        from win32com.client import Dispatch
+
+        pythoncom.CoInitialize()
+        self.dispatch = Dispatch
+        self.voice = Dispatch("SAPI.SpVoice")
+
+    def chunks(self, text):
+        stream = self.dispatch("SAPI.SpMemoryStream")
+        stream.Format.Type = 18  # 16 kHz PCM, 16-bit mono
+        self.voice.AudioOutputStream = stream
+        self.voice.Speak(text, 16)  # plain text, never interpret speech markup
+        audio = np.frombuffer(stream.GetData(), dtype="<i2").astype("float32") / 32768
+        if audio.size:
+            yield audio * 0.88, 16000
+
+    def warm(self):
+        next(self.chunks("Ready."), None)
+
+
 class LocalVoice:
     def __init__(self):
         import onnxruntime as rt
@@ -108,6 +132,7 @@ class Speaker:
         self.outputting = threading.Event()
         self.closed = False
         self.model = None
+        self.native = False
         threading.Thread(target=self.loop, daemon=True, name="Kite replies").start()
 
     def echo_gate(self):
@@ -140,7 +165,7 @@ class Speaker:
                 continue
             try:
                 if self.model is None:
-                    self.model = LocalVoice()
+                    self.model = NativeVoice() if self.native else LocalVoice()
                 if text is None:
                     self.model.warm()
                     continue
