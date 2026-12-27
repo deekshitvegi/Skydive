@@ -47,6 +47,7 @@ class Driver:
     def __init__(self, target):
         self.target = target
         self.field = None
+        self.last_invocation = {}
 
     def execute(
         self, plan, ref, bounds, stop, cancel, notify, pace="Fast", physical=False, controller=()
@@ -56,6 +57,7 @@ class Driver:
         delay = SPEED[pace]
         plan.check()
         count = clicks = 0
+        last_deferred = 0.0
         verified = False
 
         def check():
@@ -63,7 +65,9 @@ class Driver:
                 abort("Stopped. No further steps will run.")
             if t.verify() != bounds:
                 abort("The target window changed. Check the window and retry.")
-            if win32gui.GetForegroundWindow() not in (t.hwnd, *controller):
+            # Accessibility calls are bound to a verified element in the selected
+            # window. Only system input is delivered through the foreground app.
+            if physical and win32gui.GetForegroundWindow() != t.hwnd:
                 abort("You switched apps. No further actions ran.")
 
         def pause(d):
@@ -116,9 +120,23 @@ class Driver:
                             abort("No independent control here. Use System mouse to click this position.")
                         n, el = access.resolve(entries, step.node, destination)
                         waited = delay - (time.monotonic() - first)
+                        # Qt widgets use animateClick. Invoking the same button before
+                        # its animation ends resets the timer and loses an activation.
+                        deferred = t.name.startswith("Qt") and n.role == "button"
+                        key = (n.uid, n.label, n.box)
+                        if deferred:
+                            waited = max(
+                                waited, self.last_invocation.get(key, 0) + 0.135 - time.monotonic()
+                            )
                         if waited > 0:
                             pause(waited)
                         outcome = access.invoke(n, el, check)
+                        if deferred:
+                            last_deferred = time.monotonic()
+                            self.last_invocation = {
+                                k: v for k, v in self.last_invocation.items() if last_deferred - v < 0.2
+                            }
+                            self.last_invocation[key] = last_deferred
                         self.field = n if outcome == "field" else None
                         if outcome == "field":
                             verified = True
@@ -131,6 +149,8 @@ class Driver:
                 pause(0.015 if physical else 0.005)
         if stop.is_set() or cancel.is_set():
             abort()
+        if last_deferred:
+            pause(max(0, last_deferred + 0.125 - time.monotonic()))
         # Observe visible changes without resending any operation.
         if not verified or clicks:
             until = time.monotonic() + 0.30
