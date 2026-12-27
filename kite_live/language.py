@@ -64,15 +64,17 @@ FILL = re.compile(
     r"^(?:(?:hey[, ]+|okay[, ]+|ok[, ]+|hello[, ]+)?(?:kite|kyte)|come on|c['’]?mon|uh+|um+|well|so|like|now is it|is it|now|okay|ok|hey|please|would you mind|can you|could you|would you|will you|go ahead and|i want you to|i need you to|i(?:'d| would) like you to|i (?:said|meant|asked you to)|just|kindly|and then|then)\b[ ,.:;!?—-]+",
     re.I,
 )
-EDIT = r"(?:text ?box|message ?box|input(?: box| field)?|message field|chat(?: box| field)?|composer|message area|prompt(?: box| field)?|typing area|place where i type)"
+EDIT = r"(?:text ?(?:box|field|area|input)|message ?box|input(?: box| field| area)?|message field|chat(?: box| field| input| bar)?|composer|message area|prompt(?: box| field| bar)?|typing area|place where i type|where i type)"
 CODEX = r"(?:open ?ai )?(?:codex|code x|code ex|codecs|kodeks|kodex|codecks)"
-CODEX_FIELD = rf"(?:(?:the |my )?{CODEX}(?: s)?(?: {EDIT})?|(?:the |my )?{EDIT} (?:of|on|for|in) (?:the )?{CODEX})"
+CODEX_FIELD = rf"(?:(?:the |my )?{CODEX}(?: s)?(?: {EDIT})?|(?:the |my )?{EDIT} (?:of|on|for|in|inside) (?:the )?{CODEX})"
+NOTE_FIELD = rf"(?:the |my )?(?:note ?pad(?: window| editor)?|{EDIT} (?:in|on) note ?pad)"
+ANY_FIELD = rf"(?:{CODEX_FIELD}|{NOTE_FIELD})"
 TAB_PLACE = r"(?:the |my )?(?:google )?chrome(?: browser| window)?"
 CURRENT = (
     r"(?:(?:the|this|current|active|my|selected|currently|open|browser|google|chrome|one|single) )*"
 )
 PREP = r"(?:in|on|into|to|inside|at|within)"
-CONTROL_RE = r"^(?:click|tap|press|type|write|dictate|select|point|move|focus|put|enter|scroll|open|launch|choose|start|show|set|fill|switch|bring|minimi[zs]e|maximi[zs]e|restore|calculate|exit|leave|close)\b"
+CONTROL_RE = r"^(?:click|tap|press|type|write|dictate|select|point|move|focus|put|enter|scroll|open|launch|choose|start|show|set|fill|switch|bring|minimi[zs]e|maximi[zs]e|restore|calculate|exit|leave|close|go to|place)\b"
 DENY = re.compile(
     r"\b(?:not|never|don t|didn t|dont|instead of|cancel|shouldn t|without|do not|except|should i)\b"
 )
@@ -87,6 +89,8 @@ def simplify(text):
     for _ in range(10):
         m = FILL.match(s)
         if not m:
+            break
+        if norm(m[0]) in ("is it", "now is it") and not re.match(CONTROL_RE, s[m.end() :], re.I):
             break
         s = s[m.end() :]
     s = re.sub(
@@ -251,30 +255,30 @@ def direct(text):
     if not q:
         return Intent("unknown")
     # Treat a payload as text, even if it contains other command verbs.
-    m = re.match(r"^(?:type|write|dictate|enter(?: text)?|put|input)\b[\s,.:]*(.*)$", s, re.I)
+    m = re.match(r"^(?:type|write|dictate|enter(?: (?:the )?text)?|put|input)\b[\s,.:]*(.*)$", s, re.I)
     if m:
         text = m[1].strip()
-        n = norm(text)
+        n = re.sub(r" (?:for me|please|for me please)$", "", norm(text))
         target = re.fullmatch(
-            rf"(?:(?:it|this|that|something|some text|the text|a message) )?(?:{PREP} )?{CODEX_FIELD}",
+            rf"(?:(?:it|this|that|something|some text|the text|a message|my message|what i say) )?(?:{PREP} )?({ANY_FIELD})",
             n,
         )
         if target:
-            return Intent("dictate", "codex")
+            return Intent("dictate", "codex" if re.search(CODEX, target[1]) else "notepad")
         if re.fullmatch(
             rf"(?:(?:it|this|that|something|the text) )?(?:{PREP} )?(?:the |this )?{EDIT}",
             n,
         ):
             return Intent("dictate")
         m = re.fullmatch(
-            rf"(?:{PREP} )?{CODEX_FIELD}\s*(?::|,|\bsaying\b|\bthat says\b|\s)\s*(.+)",
+            rf"(?:(?:it|this|that|a message) )?(?:{PREP} )?({ANY_FIELD})\b(?:\s*[:,]\s*|\s+)(?:(?:and say|saying|that says|and write|and type)\s+)?(.+)",
             text,
             flags=re.I,
         )
-        if m and norm(m[1]) not in ("", "it", "that", "this", "please"):
-            return Intent("type", "codex", literal(m[1]))
+        if m and norm(m[2]) not in ("", "it", "that", "this", "please"):
+            return Intent("type", "codex" if re.search(CODEX, norm(m[1])) else "notepad", literal(m[2]))
         m = re.fullmatch(
-            rf"(.+?)\s+{PREP}\s+({CODEX_FIELD}|(?:the )?(?:notepad|note pad)(?: window)?)[.,?!]*",
+            rf"(.+?)\s+{PREP}\s+({ANY_FIELD})(?:,? (?:for me|please|for me please))?[.,?!]*",
             text,
             flags=re.I,
         )
@@ -295,6 +299,8 @@ def direct(text):
         ):
             return Intent("dictate")
         return Intent("type", value=literal(text))
+    if DENY.search(q) and re.match(r"^(?:why|what|how|where|when|is|are|does)\b", q):
+        return Intent("question", value=s)
     if DENY.search(q):
         return Intent("unknown")
     q = re.sub(
@@ -333,11 +339,6 @@ def direct(text):
     m = re.fullmatch(r"(?:switch to |go to |select )?(?:chrome )?tab (?:number )?(\d+)", q)
     if m:
         return Intent("tab", "chrome", m[1])
-    if re.match(r"^(?:close|shut|dismiss|remove)\b", q):
-        return Intent(
-            "clarify",
-            value="I only close one selected Chrome tab. Say “Close the current tab in Chrome”.",
-        )
     full = re.sub(r"\bfull screen(?: mode)?\b|\bfullscreen mode\b", "fullscreen", q)
     if re.fullmatch(
         r"(?:exit|leave|quit|disable|close|get out of|go out of|come out of|turn off|stop|escape) (?:the )?(?:(?:you ?tube|your tube)(?: s| video)? )?(?:video )?fullscreen(?: (?:on|in|from|for|of) (?:the )?(?:you ?tube|your tube|google chrome|chrome)(?: video| app| player)?)?",
@@ -353,6 +354,11 @@ def direct(text):
             else "chrome"
             if "chrome" in full
             else "",
+        )
+    if re.match(r"^(?:close|shut|dismiss|remove)\b", q):
+        return Intent(
+            "clarify",
+            value="I only close one selected Chrome tab. Say “Close the current tab in Chrome”.",
         )
     m = re.fullmatch(r"(minimi[zs]e|maximi[zs]e|restore|hide)(?: (.+))?", q)
     if m:
@@ -405,7 +411,7 @@ def direct(text):
     if q.removeprefix("press ").removesuffix(" key") in NAV:
         return Intent("key", value=q.removeprefix("press ").removesuffix(" key"))
     if re.match(r"^(?:calculate|compute|what is|what s|work out)\s", q) and re.search(
-        r"\d|plus|minus|divided|times|multiply", s.lower()
+        r"\d\s*(?:[+*/×÷-]|x)\s*\d|\b(?:plus|minus|divided|times|multiplied|multiply)\b", s.lower()
     ):
         return Intent("calculate", "calculator", s)
     if re.match(
@@ -463,6 +469,13 @@ def parse(text):
         start = m.end()
     parts.append(text[start:])
     result = [direct(part) for part in parts]
+    if (
+        len(result) == 2
+        and result[0].verb == "focus"
+        and result[1].verb == "dictate"
+        and not result[1].app
+    ):
+        return [Intent("dictate", result[0].app)]
     if len(result) > 12 or (
         len(result) > 1
         and any(
