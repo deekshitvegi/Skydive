@@ -1,0 +1,118 @@
+"""Isolated, stoppable voice session. Release CUDA, audio handles and model memory on Stop."""
+
+import multiprocessing as mp
+import queue
+import time
+
+from .windows import run_thread
+
+
+def worker(channel, commands):
+    from .replies import Speaker
+    from .speech import Ear, Listening
+
+    speaker = Speaker(lambda tag, data: channel.put((tag, data)))
+    ear = Ear()
+    stream = None
+    speaking_in = False
+    suppress = True
+
+    def announce(tag, payload):
+        nonlocal speaking_in
+        if tag == "start":
+            speaking_in = True
+            speaker.interrupt()
+        elif tag in ("decoding", "noise", "drop", "overlong"):
+            speaking_in = False
+        if tag in ("partial", "final"):
+            token, result = payload
+            payload = (token, result.text, result.certain, result.seconds)
+        channel.put((tag, payload))
+
+    try:
+        while True:
+            op, value = commands.get()
+            if op == "quit":
+                break
+            if op == "listen":
+                dev, pause, suppress, play = value
+                if stream:
+                    stream.stop()
+                stream = Listening(ear, announce, lambda: suppress and speaker.echo_gate(), dev, pause)
+                stream.start()
+                if play:
+                    speaker.warm()
+            if op == "say" and not speaking_in:
+                speaker.say(value)
+            if op == "silence":
+                speaker.interrupt()
+    finally:
+        if stream:
+            stream.stop()
+        speaker.close()
+
+
+class VoiceHost:
+    def __init__(self, callback):
+        self.callback = callback
+        self.proc = None
+        self.serial = 0
+        self.listening = False
+        self.last_use = 0
+
+    def ensure(self):
+        if self.proc and self.proc.is_alive():
+            return
+        self.serial += 1
+        ctx = mp.get_context("spawn")
+        channel = ctx.Queue()
+        self.commands = ctx.Queue()
+        self.proc = ctx.Process(target=worker, args=(channel, self.commands), daemon=True)
+        self.proc.start()
+        self.last_use = time.monotonic()
+
+        def pump(serial, p):
+            while self.serial == serial:
+                try:
+                    tag, value = channel.get(timeout=0.3)
+                    if serial == self.serial:
+                        self.callback(serial, tag, value)
+                except queue.Empty:
+                    if not p.is_alive():
+                        if self.serial == serial:
+                            self.callback(serial, "fault", "Voice stopped. Select Listen to restart it.")
+                        return
+                except (OSError, EOFError, ValueError, RuntimeError):
+                    return
+
+        run_thread(pump, self.serial, self.proc)
+
+    def listen(self, dev, pause, suppress, replies):
+        self.ensure()
+        self.listening = True
+        self.commands.put(("listen", (dev, pause, suppress, replies)))
+
+    def speak(self, message):
+        self.ensure()
+        self.last_use = time.monotonic()
+        self.commands.put(("say", message))
+
+    def silence(self):
+        if self.proc and self.proc.is_alive():
+            self.commands.put(("silence", None))
+
+    def stop(self):
+        self.listening = False
+        self.serial += 1
+        if self.proc:
+            proc = self.proc
+            self.proc = None
+            self.commands.put(("quit", None))
+
+            def release():
+                proc.join(1.1)
+                if proc.is_alive():
+                    proc.terminate()
+                    proc.join(2)
+
+            run_thread(release)
