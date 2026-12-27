@@ -118,3 +118,49 @@ def test_calculator_mapping():
     ]
     assert calculator_sequence("Calculate 7 plus 5", []) is None
     assert calculator_sequence("Open calculator", keys) is None
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Open calculator.",
+        "Calculator",
+        "Could you open the calculator?",
+        "Open calculator, please.",
+        "Kite, launch Windows Calculator",
+        "Please open up my calculator for me",
+        "Open the Calculator app on my laptop.",
+        "Can you please open calculator?",
+        "open calc",
+        "Start Calculator",
+    ],
+)
+def test_open_without_window(phrase):
+    from kite.intent import open_request
+
+    assert open_request(phrase) == ("calculator", "")
+
+
+def test_open_follow_up():
+    from kite.intent import open_request
+
+    assert open_request("Open calculator then calculate 7 plus 5") == ("calculator", "calculate 7 plus 5")
+    assert open_request("Open Notepad and type hello") == ("notepad", "type hello")
+    for text in (
+        "Do not open calculator",
+        "Open calculus",
+        "What is calculator?",
+        "Open calculator and send a message",
+        "Open cmd",
+        "Open calendar",
+    ):
+        assert not open_request(text)
+
+
+def test_screen_result_answer_uses_no_model():
+    from kite.planner import direct_answer
+
+    app = [Node("Display is 48", "label", (0, 0, 100, 100), "CalculatorResults")]
+    assert direct_answer("What is the result on the display?", app) == "Display is 48"
+    assert direct_answer("How did I get that result?", app) == ""
+    assert direct_answer("What is on the display?", []) == ""

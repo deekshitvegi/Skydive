@@ -32,7 +32,7 @@ from . import access, planner
 from . import windows as win
 from .actions import Driver
 from .inference import ROOT
-from .intent import Plan, Step, continuation, norm, strip_request
+from .intent import Plan, Step, continuation, norm, open_request, strip_request
 from .mascots import NAMES, Buddy, icon
 from .memory import memory_mb
 from .voicehost import VoiceHost
@@ -177,6 +177,7 @@ class Live(QWidget):
         self.frame_no = 0
         self.frame = None
         self.counter = deque()
+        self.speech_queue = deque()
         self.last_action = ""
         self.fragment = ""
         self.utterance = 0
@@ -276,6 +277,7 @@ class Live(QWidget):
         for name in ("Calculator", "Notepad", "Paint"):
             quick.addWidget(button(name, lambda _, n=name: self.launch(n.lower()), "suggest"))
         quick.addStretch()
+        quick.addWidget(button("Pick next window", self.pick_foreground, "suggest"))
         choose.addLayout(quick)
         self.pages.addWidget(self.home)
         self.view = Preview()
@@ -390,9 +392,7 @@ class Live(QWidget):
         self.stage.setText(heading)
         if text is not None:
             self.details.setPlainText(text)
-        short = (text or heading).strip().replace("\n", " ")
-        self.mini.info.setText(short if len(short) < 49 else short[:46] + "…")
-        self.mini.info.setToolTip(text or heading)
+        self.mini.set_status(text or heading)
         self.update_mood()
 
     def update_mood(self):
@@ -548,6 +548,7 @@ class Live(QWidget):
             QTimer.singleShot(180, self.check_foreground)
 
     def change_target(self):
+        self.speech_queue.clear()
         self.cancel_action(False)
         self.epoch += 1
         if self.feed:
@@ -683,6 +684,8 @@ class Live(QWidget):
             self.voice.speak(text)
 
     def cancel_action(self, announce=True):
+        if announce:
+            self.speech_queue.clear()
         self.cancel.set()
         self.turn += 1
         self.cancel = threading.Event()
@@ -714,6 +717,7 @@ class Live(QWidget):
             self.restore()
 
     def submit(self):
+        self.speech_queue.clear()
         command = self.entry.text().strip()
         if command:
             self.entry.clear()
@@ -942,19 +946,21 @@ class Live(QWidget):
             if not self.view.marks:
                 self.labels()
             return
-        launch = re.fullmatch(
-            r"(?:open|launch|start|show|switch to|use|go to)\s+(?:the\s+)?(?:windows\s+)?(calculator|notepad|note pad|paint)(?: app)?(?:\.?[,; ]+(?:and |then |and then )*(.+?))?[.!?]*",
-            q,
-            re.I,
-        )
+        launch = open_request(raw)
         if launch and confident:
-            rest = (launch[2] or "").strip(".,! ")
-            if rest and not re.match(
-                r"^(click|type|enter|press|write|scroll|compute|calculate|point|move|what)\b", rest, re.I
-            ):
-                self.set_state("Please clarify", "Say the app name, then give one command.")
-                return
-            self.launch(launch[1].replace(" ", "").lower(), rest)
+            self.launch(*launch)
+            return
+        if (
+            not self.target
+            and re.match(r"^(open|launch|start|bring up|pull up)\b", key)
+            and re.search(r"\b(calcu\w*|cal\w*lator)\b", key)
+        ):
+            self.entry.setText("Open Calculator")
+            self.complete(
+                "Did you mean Calculator?",
+                f"I heard “{raw}”. Say “Calculator” or press Run to open it.",
+                "Did you mean Calculator? Say Calculator to open it.",
+            )
             return
         swap = re.fullmatch(
             r"(?:switch to|use|show me|open|go to|select window|connect to|select)\s+(.+)", q, re.I
@@ -979,10 +985,10 @@ class Live(QWidget):
                 self.set_state("Pick a window", "Several windows match. Click the one you want.")
                 return
         if not self.target or not self.feed:
-            message = "For a click or screen question, name an app first. Try “Use window one”, “Use this window” or “Open Calculator”."
+            message = f"I heard “{raw}”. Say “Use window one”, “Use this window”, or “Open Calculator”."
             self.set_state("Choose by voice", message)
             if from_voice:
-                self.say("Which app? Say use window one, or name the app.")
+                self.say("I heard " + raw[:65] + ". Name the app or say use this window.")
             return
         self.phase = "planning"
         self.set_state("Finding controls…", q)
@@ -1120,7 +1126,15 @@ class Live(QWidget):
             return
         if kind == "launch":
             title, t, rest = value
+            try:
+                if gui.IsIconic(t.hwnd):
+                    gui.ShowWindow(t.hwnd, 9)
+                gui.SetForegroundWindow(t.hwnd)
+            except Exception:
+                pass
             self.connect_app(title, t)
+            if not self.target:
+                return
             if rest:
                 epoch = self.epoch
                 turn = self.turn
@@ -1181,9 +1195,23 @@ class Live(QWidget):
                 answer if self.active_voice or answer != "Done." else "",
             )
         if kind == "error":
+            self.speech_queue.clear()
             self.complete("Paused", value, value if self.active_voice else "")
 
     def tick(self):
+        if self.speech_queue and self.phase == "idle" and not self.closed:
+            deadline, epoch, text = self.speech_queue.popleft()
+            if (
+                self.target
+                and self.epoch == epoch
+                and time.monotonic() < deadline
+                and self.mic_ready
+                and not self.stop.is_set()
+            ):
+                self.command(text, True)
+            else:
+                self.speech_queue.clear()
+                self.heard.setText("Please repeat the last command. Its window or timing changed.")
         if self.closed:
             return
         if self.phase == "review" and time.monotonic() > self.expire:
@@ -1238,11 +1266,13 @@ class Live(QWidget):
             self.mute()
             return
         self.arm()
+        self.utterance = 0
         self.voice.listen(self.dev, self.pause_ms, not self.headphones, self.replies)
         self.heard.setText("Warming up English speech…")
         self.update_controls()
 
     def mute(self):
+        self.speech_queue.clear()
         self.voice.stop()
         self.talking = False
         self.mic_ready = False
@@ -1261,7 +1291,7 @@ class Live(QWidget):
         if kind == "speaking":
             self.talking = value
             self.update_mood()
-            if self.mic_ready and not self.headphones:
+            if self.mic_ready and not self.headphones and not self.heard.text().startswith("Heard"):
                 if value:
                     self.heard.setText("Speaking · Mic still on")
                 elif self.heard.text() == "Speaking · Mic still on":
@@ -1274,6 +1304,8 @@ class Live(QWidget):
             channels = f" · {value[2]} ch" if len(value) > 2 else ""
             self.mic.setToolTip(f"{value[0]} · {value[1]} Hz{channels}. Click to pause.")
             self.update_mood()
+        if kind == "primed" and self.mic_ready and self.utterance == 0:
+            self.heard.setText("Listening in English · Say “Can you hear me?”")
         if kind == "start":
             self.utterance = value
             self.heard.setText("Hearing you…")
@@ -1312,6 +1344,7 @@ class Live(QWidget):
                 "disconnect",
             ):
                 self.fragment = ""
+                self.speech_queue.clear()
                 self.command(text, True, certain)
                 return
             if self.fragment and time.monotonic() < self.fragment_time + 5:
@@ -1338,28 +1371,36 @@ class Live(QWidget):
             ):
                 self.say("I’m here.")
                 return
+            safe_open = open_request(text)
+            if safe_open and not safe_open[1]:
+                certain = True
             if not certain and norm(text) not in ("stop", "stop listening", "cancel"):
                 self.entry.setText(text)
                 self.set_state(
                     "Please repeat", "I’m unsure about that. Try again or correct the words below."
                 )
                 return
-            if self.phase == "launching":
-                # The first phrase can arrive during the cold start of the app
-                # requested in the previous phrase. Never retarget after a switch.
-                serial = self.voice.serial
-                turn = self.turn
-
-                def after_launch():
-                    if self.voice.serial != serial or self.closed or self.stop.is_set():
-                        return
-                    if self.turn == turn and self.phase == "launching":
-                        QTimer.singleShot(50, after_launch)
-                    elif self.target and self.turn == turn + 1 and self.phase == "idle":
-                        self.command(text, True, certain)
-
-                QTimer.singleShot(50, after_launch)
+            # Multiple complete sentences can be decoded together on cold starts.
+            # Keep their order and bind them to the target. Don't queue confirmations.
+            if self.phase in ("launching", "acting", "planning") or (
+                self.speech_queue and self.phase == "idle"
+            ):
+                if len(self.speech_queue) >= 3 or norm(text) in (
+                    "confirm",
+                    "approve",
+                    "allow plan",
+                    "go ahead",
+                    "do it",
+                    "allow once",
+                ):
+                    self.heard.setText("Please wait for this task to finish and repeat that.")
+                    return
+                epoch = self.epoch + int(self.phase == "launching")
+                self.speech_queue.append((time.monotonic() + 9, epoch, text))
+                self.heard.setText("Queued  ·  " + text)
                 return
+            if self.phase == "review":
+                self.speech_queue.clear()
             self.command(text, True, certain)
 
     def shutdown(self):

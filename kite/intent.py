@@ -393,3 +393,35 @@ def calculator_sequence(query, nodes):
     if not all(k in mapping for k in keys):
         return None
     return Plan([Step("click", node=mapping[k]) for k in keys], source="Calculator").check()
+
+
+def open_request(raw):
+    """Map spoken app aliases to a closed list before requiring a window."""
+    text = strip_request(raw)
+    text = re.sub(r"^(?:hey[, ]+|ok[, ]+|hello[, ]+)?(?:kite|kai|kyle|kites)[, .]+", "", text, flags=re.I)
+    text = strip_request(text)
+    if re.search(r"\b(?:never|don t|do not|cancel|stop|instead of|donot)\b", norm(text)):
+        return None
+    m = re.fullmatch(
+        r"(?:(?:open(?:\s+up)?|start(?:\s+up)?|launch|bring up|pull up|switch (?:to|over to)|use|show(?: me)?|go to|run)[\s,.:;-]*)?"
+        r"(?:(?:my|a|the|windows|microsoft|default|an)[\s-]+)*"
+        r"(calculator(?:s)?|calc(?:\s*ulator)?|calculate(?:r|or)|calcu\s*lator|cal[kc]ulator|note[\s-]?pad|paint)"
+        r"(?:\s+(?:app|application|window|now|for me|please|on (?:my|the) (?:pc|computer|laptop|desktop|screen)|right now))*"
+        r"(?:[.!,;:\s]+(?:(?:and|then|please|also)\s+)*(.*?))?[.?!]*",
+        text,
+        re.I,
+    )
+    if not m:
+        return None
+    name = norm(m[1]).replace(" ", "")
+    key = "notepad" if name == "notepad" else "paint" if name == "paint" else "calculator"
+    rest = (m[2] or "").strip(" \t.,!?;")
+    if norm(rest) in {"please", "for me", "right now", "now", "please for me"}:
+        rest = ""
+    if rest and not re.match(
+        r"^(?:click|tap|type|enter|press|write|scroll|compute|calculate|point|move|what|read|show)\b",
+        rest,
+        re.I,
+    ):
+        return None
+    return key, rest
