@@ -86,4 +86,11 @@ $env:KITE_TEST_DESKTOP = '1'
 .\.venv\Scripts\python.exe -m pytest -q -s tests/test_desktop.py
 ```
 
+To exercise the recognition path after setup, run the optional speech tests. These generate English phrases in memory, simulate a four-channel input and check the decoded actions. They never open a microphone or send input to another app.
+
+```powershell
+$env:KITE_TEST_SPEECH = '1'
+.\.venv\Scripts\python.exe -m pytest -q tests/test_window_speech.py
+```
+
 Feedback is welcome. Include the app, an example command, what Kite heard and what happened. Remove personal information. Never attach private screenshots or recordings.
