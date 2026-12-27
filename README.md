@@ -23,6 +23,10 @@ Typed commands work without a microphone. The app uses English speech recognitio
 | Say or type | What happens |
 | --- | --- |
 | Open Calculator | Open the app or connect to a single matching window |
+| Minimize Codex | Minimize the installed Codex desktop window and verify its Windows state |
+| Restore Codex | Bring a minimized Codex window back |
+| Minimize this window | Minimize the app Kite is following |
+| Exit full screen from YouTube | Activate the player's exit control and verify the change |
 | Can you hear me? | Check that Kite understood you, with no app selection |
 | Follow screen | Switch between apps without picking a new window each time |
 | Use window two | Select a window by its number in the app list |
@@ -43,6 +47,10 @@ Typed commands work without a microphone. The app uses English speech recognitio
 **System mouse** explicitly enables real mouse and keyboard input for a reviewed plan. Keep the target visible, confirm the locations and text, and stay at the computer. Moving the mouse during a pointer movement or switching away stops that action. **F8** stops pending work. It cannot undo completed actions.
 
 Kite checks for explicit commands before using OCR or Qwen. Visual plans require review. Use the settings panel to review every plan. Avoid sensitive windows, payments, password fields, terminals, messages and destructive operations. Speech and visual models can misunderstand instructions. Visible changes do not prove that a whole task succeeded.
+
+Window commands take a direct route. Kite recognizes the Codex Windows package even when Windows labels its process ChatGPT. For a YouTube video, keep the video in the active tab of a visible browser window. Kite looks for the player's **Exit full screen** button. When the control is unavailable, it can send a single Escape to a verified full-screen browser in the foreground. It never uses a blind full-screen toggle.
+
+When a phrase has no clear action, Kite asks for a repeat instead of choosing a link. **Review plan** means a proposed action has not run yet. Check the target and text before approving. If the proposal is wrong, say **Cancel**. Say **Minimize this window** if speech recognition has trouble with an app name.
 
 The **Steady**, **Fast** and **Turbo** settings control the pace of input. The counter shows actions sent as clicks during the previous 60 seconds. Response time depends on the app and whether vision needs to load. A request for named controls can run without a model inference. Full-screen questions use snapshots, not continuous video inference.
 
