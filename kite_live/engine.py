@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import automation as ui
 from . import browser, language, perception, win
@@ -266,9 +266,40 @@ class Engine:
                 "Your draft is ready.",
                 draft.window,
             )
+        if request.source == "voice" and not request.confidence and first.verb != "close_tab":
+            # A re-decode or a low-confidence reading can suggest a bounded
+            # action, but never approve one. A "yes" must be a fresh turn.
+            proposed = request.fallback or request.text
+            alternatives = parse(proposed)
+            candidate = alternatives[0]
+            if (
+                len(alternatives) == 1
+                and candidate.verb
+                in (
+                    "open",
+                    "focus",
+                    "dictate",
+                    "minimize",
+                    "restore",
+                    "maximize",
+                    "leave_full",
+                    "scroll",
+                    "new_tab",
+                    "close_tab",
+                )
+                and not language.DENY.search(norm(request.text))
+                and not language.DENY.search(norm(proposed))
+            ):
+                checked = replace(request, text=proposed, confidence=True, fallback="", action=None)
+                reply = self.run(checked, active, replace(options, review=True), guard, notify)
+                if reply.confirm and not reply.confirm.ticket:
+                    reply.heading = "Did I hear you right?"
+                    reply.message = describe(candidate) + "? Say yes or cancel."
+                    reply.speech = describe(candidate) + "?"
+                return reply
         if first.verb == "clarify":
             return Reply("Clarify", first.value, edit=request.text)
-        if not request.confidence and first.verb not in ("check", "question"):
+        if not request.confidence and first.verb not in ("check", "question", "close_tab"):
             return Reply(
                 "Check the words",
                 "I’m not sure I heard that correctly. Edit the text before running it.",
@@ -313,20 +344,23 @@ class Engine:
         if first.verb == "close_tab":
             w = self.resolve(first, active, options)
             ticket = browser.prepare(w)
-            if first.uncertain or not ticket.blank or options.review:
+            if first.uncertain or not request.confidence or not ticket.blank or options.review:
+                tab = re.split(r" [–—-] Google Chrome\b", ticket.title)[0]
+                short = tab[:57] + "…" if len(tab) > 58 else tab
                 why = (
-                    "I heard “bar”. Close the selected Chrome tab?"
-                    if first.uncertain
-                    else "Close the selected Chrome tab? It might contain work."
-                )
+                    "Did you mean to close " if first.uncertain or not request.confidence else "Close "
+                ) + f"“{short}” in Chrome?"
                 self.pending = Plan(tuple(commands), w, time.monotonic() + 18, why, ticket)
                 return Reply(
                     "Check the tab",
-                    why + " Say yes or cancel.",
+                    why + (" Say yes or cancel." if request.source == "voice" else ""),
+                    "Should I close this Chrome tab?",
                     target=w,
                     confirm=self.pending,
                 )
-            return Reply("Done", browser.close(ticket, guard), target=w)
+            message = browser.close(ticket, guard)
+            notify("click", None)
+            return Reply("Done", message, target=w)
         if options.review or (options.system and any(i.verb in ("click", "key") for i in commands)):
             w = (
                 self.resolve(first, active, options)
@@ -410,7 +444,9 @@ class Engine:
     def finish(self, offer, options, guard, notify):
         w = offer.window
         if offer.ticket:
-            return Reply("Done", browser.close(offer.ticket, guard), target=w)
+            message = browser.close(offer.ticket, guard)
+            notify("click", None)
+            return Reply("Done", message, target=w)
         if w:
             if w.title != offer.title or (offer.box and w.box() != offer.box):
                 raise Blocked("The target changed. No action taken.")
@@ -418,6 +454,10 @@ class Engine:
             if not perception.same_patch(offer.patch, perception.clip(w, offer.point)):
                 raise Blocked("The selected spot changed. I did not click.")
             return self.point_action(w, offer.point, options, guard, notify)
+        if w and offer.items[0].verb not in ("open", "calculate"):
+            # Respect the specific window the user reviewed, even when an app
+            # has multiple windows and another one acquired focus meanwhile.
+            options = replace(options, pinned=w)
         return self.perform(offer.items, w, options, guard, notify, confirmed=True)
 
     def mark(self, w, point, guard):

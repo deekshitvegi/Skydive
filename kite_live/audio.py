@@ -26,6 +26,7 @@ LABELS = {
     "notepad": "Notepad, type, text box, editor",
 }
 BASE = "English desktop commands. Google Chrome, YouTube, Codex, Calculator. Open, minimize, type, click, scroll."
+SECOND_PASS = "Desktop commands. Exit full screen. Move the mouse. Open a new tab. Click the text box. Minimize the window."
 
 
 def terms(context, custom):
@@ -268,7 +269,11 @@ class Decoder:
                     num_workers=1,
                 )
                 self.mode = "GPU" if gpu else "CPU"
-                self.decode(np.zeros(RATE, dtype="float32"), False, "", "")
+                # Exercise the actual inference path before reporting ready. The normal
+                # silence gate returns early on zeros, so it cannot warm CUDA kernels.
+                warm = np.zeros(RATE, dtype="float32")
+                warm[160:340] = 0.001
+                self.decode(warm, True, "", "")
                 return
             except Exception:
                 self.model = None
@@ -285,24 +290,22 @@ class Decoder:
         x = np.clip(x * min(36, 0.85 / max(0.001, peak)), -1.0, 1.0)
 
         def run(alt):
-            audio = np.pad(x, (2400, 3400)) if alt else x
-            hints = custom if draft else terms(context, custom)
-            prompt = (
-                "English dictation." if draft else "Windows controls and app names." if alt else BASE
-            )
+            audio = x
+            hints = custom if draft or alt else terms(context, custom)
+            prompt = "English dictation." if draft else SECOND_PASS if alt else BASE
             fragments, _ = self.model.transcribe(
                 audio,
                 language="en",
                 task="transcribe",
                 temperature=0,
-                beam_size=1 if partial else 5 if alt else 3,
+                beam_size=1 if partial else 4 if alt else 3,
                 condition_on_previous_text=False,
                 without_timestamps=True,
                 vad_filter=False,
                 max_new_tokens=166,
                 initial_prompt=prompt,
                 hotwords=hints or None,
-                repetition_penalty=1.04,
+                repetition_penalty=1.0 if alt else 1.04,
             )
             pieces = list(fragments)
             text = " ".join(f.text.strip() for f in pieces).strip()
@@ -326,12 +329,14 @@ class Decoder:
             )
         ):
             return "", False, ""
-        if partial or len(wave) > RATE * 10:
+        if partial or draft or len(wave) > RATE * 10:
             return text, ok, ""
         raw = language.norm(text)
         cmd = language.direct(text)
-        if not language.DENY.search(raw) and (
-            not ok or (cmd.verb == "unknown" and len(raw.split()) < 10)
+        if (
+            raw
+            and not language.DENY.search(raw)
+            and (not ok or cmd.uncertain or (cmd.verb == "unknown" and len(raw.split()) < 10))
         ):
             try:
                 retry, good = run(True)
@@ -339,6 +344,10 @@ class Decoder:
                     candidate = language.direct(retry)
                     if candidate == cmd and ok:
                         return text, True, ""
+                    if cmd.verb == candidate.verb == "close_tab":
+                        # A second interpretation of "bar" can help explain it.
+                        # It may never relax the confirmation for a close.
+                        return text, ok, retry
                     if good and candidate.verb not in ("clarify", "unknown") and retry != text:
                         return text, False, retry
             except Exception:
@@ -362,7 +371,8 @@ class Playback:
         self.closed = False
         self.piper = None
         self.sapi = None
-        threading.Thread(target=self._run, daemon=True).start()
+        self.thread = threading.Thread(target=self._run, daemon=True, name="Voice output")
+        self.thread.start()
 
     def interrupt(self):
         self.epoch += 1
@@ -578,6 +588,7 @@ class Listener:
         from . import win
 
         f9 = False
+        decoder = None
         try:
             f9 = bool(win.user.RegisterHotKey(None, 82, 0x4000, win.const.VK_F9))
             if self.settings["hold"] and not f9:
@@ -589,7 +600,8 @@ class Listener:
             last_audio = time.monotonic()
             with stream:
                 self.emit("mic", (name, rate, ch, f9))
-                threading.Thread(target=self.decode, daemon=True).start()
+                decoder = threading.Thread(target=self.decode, daemon=True, name="Speech decoding")
+                decoder.start()
                 while not self.quit.is_set():
                     if f9:
                         while win.user.PeekMessageW(ctypes.byref(msg), None, 0x312, 0x312, 1):
@@ -632,6 +644,8 @@ class Listener:
             self.quit.set()
             if f9:
                 win.user.UnregisterHotKey(None, 82)
+            if decoder is not None:
+                decoder.join(0.35)
 
 
 def worker(options, commands, events):
@@ -642,6 +656,7 @@ def worker(options, commands, events):
 
     player = Playback(emit, options["voice"])
     listener = None
+    capture = None
     try:
         while True:
             command, data = commands.get()
@@ -654,7 +669,8 @@ def worker(options, commands, events):
             if command == "start" and listener is None:
                 listener = Listener(options, emit, player)
                 listener.context = data
-                threading.Thread(target=listener.run, daemon=True).start()
+                capture = threading.Thread(target=listener.run, daemon=True, name="Microphone")
+                capture.start()
             if command == "context" and listener:
                 listener.context = data
             if command == "draft" and listener:
@@ -664,6 +680,11 @@ def worker(options, commands, events):
             listener.quit.set()
         player.interrupt()
         player.output.put(None)
+        # Let PortAudio and the streaming resampler release their native buffers
+        # before interpreter shutdown. The parent has a separate hard stop.
+        if capture is not None:
+            capture.join(0.6)
+        player.thread.join(0.2)
 
 
 class Voice:

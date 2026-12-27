@@ -103,7 +103,6 @@ class Session(QObject):
         self.recording = False
         self.status = ""
         self.more = None
-        self.last_memory = ""
         self.history = deque(maxlen=5000)
         self.f8 = False
         self.closing = False
@@ -144,6 +143,7 @@ class Session(QObject):
     def select(self, w):
         if self.busy or self.pending or self.draft:
             self.abort()
+            self.reply("Target changed", "I cleared the outstanding request.")
         self.pin = w
         self.follow(True)
 
@@ -321,6 +321,7 @@ class Session(QObject):
         )
         if self.pending or self.draft or self.busy:
             self.abort()
+            self.reply("Settings changed", "I cleared the outstanding request.")
         if changed:
             self.set_listening(False)
         self.prefs = prefs
@@ -410,7 +411,7 @@ class Session(QObject):
                 return
             self.queue.clear()
             self.announce("note", "Skipped an old request after the app or timing changed.")
-        if source == "voice" and data.speech and not self.closing:
+        if source == "voice" and data.speech and not self.closing and self.voice.listening:
             self.speak(data.speech)
 
     def abort(self):
