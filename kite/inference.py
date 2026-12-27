@@ -131,6 +131,9 @@ class Vision:
             "--poll",
             "0",
         ]
+        if layers == 99 and backend == "cuda":
+            # Do not keep the full mapped checkpoint resident alongside the GPU copy.
+            args += ["--load-mode", "none", "--no-host", "-ub", "256"]
         if not verbose:
             args += ["--log-disable"]
         env = {k: v for k, v in os.environ.items() if not k.startswith("LLAMA_ARG_")}
