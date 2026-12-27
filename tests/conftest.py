@@ -34,3 +34,24 @@ def qt():
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     return app
+
+
+@pytest.fixture
+def independent_input(monkeypatch):
+    """The person can move their mouse during UIA calls. Fail on our own input."""
+    from kite_live import input as native_input
+    from kite_live import win
+
+    actual = native_input.emit
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Kite attempted to move or click the system pointer")
+
+    def keys_only(*events):
+        if any(e.kind != 1 for e in events):
+            forbidden()
+        return actual(*events)
+
+    monkeypatch.setattr(win.api, "SetCursorPos", forbidden)
+    monkeypatch.setattr(native_input, "system_click", forbidden)
+    monkeypatch.setattr(native_input, "emit", keys_only)

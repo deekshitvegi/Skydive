@@ -98,7 +98,7 @@ def chrome(qt, tmp_path):
                 proc.wait(timeout=8)
 
 
-def test_chrome_real_tab_flow(chrome):
+def test_chrome_real_tab_flow(chrome, independent_input):
     s = Session(dict(settings.DEFAULT, vision="off", voice="Off"))
     s.select(chrome)
     replies = []
@@ -136,12 +136,10 @@ def test_chrome_real_tab_flow(chrome):
         assert len(browser.snapshot(chrome)) == 1
         from kite_live import automation as ui
 
-        pointer = win.gui.GetCursorPos()
         assert command("Click the Test control button").heading == "Click sent"
         wait_for(lambda: any(n.name == "Checked" for n in ui.controls(chrome, 50000)))
         assert command("Click the Practice field and type warm sunshine").heading == "Draft verified"
         fields = [n for n in ui.controls(chrome, 50004) if n.name == "Practice field"]
         assert len(fields) == 1 and ui.interface(fields[0].el, "Value").CurrentValue == "warm sunshine"
-        assert win.gui.GetCursorPos() == pointer
     finally:
         s.close()

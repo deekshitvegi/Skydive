@@ -48,7 +48,7 @@ def board(qt):
             process.join(2)
 
 
-def test_click_type_verify_and_protect_draft(board):
+def test_click_type_verify_and_protect_draft(board, independent_input):
     def guard():
         if win.held(119):
             raise win.Cancelled()
@@ -61,7 +61,6 @@ def test_click_type_verify_and_protect_draft(board):
         return engine.run(Request(text), board, opts, guard, lambda k, v: calls.append(k))
 
     before = perception.capture(board)
-    origin = win.gui.GetCursorPos()
     assert submit("Click Dusk").heading == "Selection changed"
     deadline = time.monotonic() + 0.7
     while time.monotonic() < deadline and not perception.change(before, perception.capture(board)):
@@ -77,7 +76,6 @@ def test_click_type_verify_and_protect_draft(board):
     assert actual.CurrentValue == "See you at sunset!"
     assert submit("Click Sunset").heading == "Selection changed"
     assert calls.count("click") == 2
-    assert win.gui.GetCursorPos() == origin
     assert submit("Type in the text box").draft
     actual.SetValue("New draft")
     with pytest.raises(win.Blocked, match="changed"):
