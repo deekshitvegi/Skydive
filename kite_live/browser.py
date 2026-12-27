@@ -1,5 +1,6 @@
 """Chrome operations scoped to the actual tab strip, not text on a web page."""
 
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -25,6 +26,16 @@ class TargetTab:
     title: str = field(repr=False)
 
 
+def tab_name(label):
+    """Chrome can append volatile resource statistics to its accessible name."""
+    return re.sub(
+        r"\s+[-–—]\s+memory usage\s+[-–—]\s+[\d.,]+\s+[kmgt]?i?b$",
+        "",
+        (label or "").strip(),
+        flags=re.I,
+    )
+
+
 def snapshot(w):
     w.check()
     if not w.matches("chrome"):
@@ -44,7 +55,7 @@ def snapshot(w):
             p = ui.interface(el, "SelectionItem")
             if not p:
                 continue
-            name = (el.CachedName or "").strip().lower()
+            name = tab_name(el.CachedName).lower()
             key = ui.ident(el)
             if key and not any(t.key == key for t in tabs):
                 tabs.append(
