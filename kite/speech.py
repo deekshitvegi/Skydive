@@ -91,7 +91,10 @@ class Ear:
             vad_filter=False,
             no_speech_threshold=0.52,
             repetition_penalty=1.03,
-            initial_prompt="Windows controls. Click, clear, type, scroll, select, point.",
+            initial_prompt=(
+                "Windows voice controls. Apps include Codex, YouTube, Chrome, Notepad and Calculator. "
+                "Minimize, maximize, restore, exit full screen, click, type, clear, scroll."
+            ),
         )
         parts = list(fragments)
         text = " ".join(s.text.strip() for s in parts).strip()
@@ -128,7 +131,9 @@ class Segmenter:
         if self.resampler:
             self.resampler.clear()
         self.buffer = np.empty(0, dtype=np.float32)
-        self.waiting = deque(maxlen=13)
+        # Keep the start of a quiet command, especially the first syllable
+        # of "minimize", when the detector takes time to rise above room noise.
+        self.waiting = deque(maxlen=19)
         self.voice = []
         self.positive = 0
         self.quiet = 0
