@@ -22,3 +22,4 @@ winrt-Windows.Foundation==4!10.0.28000.3231
 winrt-Windows.Foundation.Collections==4!10.0.28000.3231
 winrt-Windows.Storage.Streams==4!10.0.28000.3231
 winrt-Windows.Globalization==4!10.0.28000.3231
+setuptools==80.9.0
