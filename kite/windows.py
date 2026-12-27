@@ -244,6 +244,10 @@ def process_name(t):
     import win32con
 
     try:
+        if t.name == "ApplicationFrameWindow":
+            core = g.FindWindowEx(t.hwnd, 0, "Windows.UI.Core.CoreWindow", None)
+            if core:
+                t = Target.make(core)
         proc = win32api.OpenProcess(win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, t.pid)
         try:
             buf = c.create_unicode_buffer(4096)
