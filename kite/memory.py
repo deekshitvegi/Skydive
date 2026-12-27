@@ -1,8 +1,8 @@
 """Measure resident CPU memory and private commit. GPU figures are adapter-wide."""
 
 import ctypes as c
-from ctypes import wintypes as w
 import os
+from ctypes import wintypes as w
 
 
 class Counters(c.Structure):

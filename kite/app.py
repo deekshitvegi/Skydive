@@ -1,0 +1,1179 @@
+"""Kite Live. All mutations are bound to one target and one cancellable command."""
+
+from __future__ import annotations
+
+import os
+import re
+import threading
+import time
+import traceback
+from collections import deque
+
+import win32gui as gui
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QGridLayout,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPlainTextEdit,
+    QProgressBar,
+    QSizePolicy,
+    QStackedWidget,
+    QWidget,
+)
+
+from . import access, planner
+from . import windows as win
+from .actions import Driver
+from .inference import ROOT
+from .intent import Plan, Step, continuation, norm, strip_request
+from .mascots import NAMES, Buddy, icon
+from .memory import memory_mb
+from .voicehost import VoiceHost
+from .widgets import STYLE, Floating, Pointer, Preview, box, button, change, glyph, label, surface
+from .windows import Halt
+
+MUTED = "font-size:13px;color:#536683"
+BOLD = "font-size:15px;font-weight:650;color:#1E3354"
+
+
+def combo(items, value):
+    c = QComboBox()
+    c.addItems(items)
+    c.setCurrentText(value)
+    return c
+
+
+def checkbox(text, value):
+    c = QCheckBox(text)
+    c.setChecked(value)
+    return c
+
+
+class Options(QDialog):
+    def __init__(self, w):
+        super().__init__(w)
+        self.setWindowTitle("Kite preferences")
+        self.setMinimumWidth(528)
+        col = box(self, pad=19, space=10)
+        col.addWidget(label("Choose a companion", BOLD))
+        grid = QGridLayout()
+        self.name = w.name
+        self.options = []
+        for i, name in enumerate(NAMES):
+            b = button(name, lambda _=False, n=name: self.select(n))
+            b.setIcon(icon(name))
+            b.setIconSize(QSize(54, 54))
+            b.setMinimumWidth(144)
+            self.options.append((name, b))
+            grid.addWidget(b, i // 3, i % 3)
+        self.select(w.name)
+        col.addLayout(grid)
+        self.motion = checkbox("Animate mascot", w.motion)
+        col.addWidget(self.motion)
+        col.addWidget(label("Microphone", BOLD))
+        self.devices = QComboBox()
+        self.devices.setMaximumWidth(495)
+        self.devices.addItem("Default microphone", None)
+        try:
+            from .speech import inputs
+
+            for idx, name in inputs():
+                self.devices.addItem(name, idx)
+        except Exception:
+            pass
+        self.devices.setCurrentIndex(max(0, self.devices.findData(w.dev)))
+        col.addWidget(self.devices)
+        line = box(row=True)
+        line.addWidget(label("Pause before sending"))
+        self.pause = combo(
+            ["Short · 450 ms", "Normal · 670 ms", "Long · 1.1 s"],
+            {450: "Short · 450 ms", 670: "Normal · 670 ms", 1100: "Long · 1.1 s"}[w.pause_ms],
+        )
+        line.addStretch()
+        line.addWidget(self.pause)
+        col.addLayout(line)
+        self.headphones = checkbox("Listen during replies (use headphones)", w.headphones)
+        col.addWidget(self.headphones)
+        self.review = checkbox("Ask before every action plan", w.review_all)
+        col.addWidget(self.review)
+        self.light = checkbox("Unload vision after each answer to save RAM", w.light)
+        col.addWidget(self.light)
+        col.addWidget(
+            label("Audio stays local. Stopping releases the microphone and speech model.", MUTED, True)
+        )
+        footer = box(row=True)
+        footer.addStretch()
+        footer.addWidget(button("Cancel", self.reject, "flat"))
+        footer.addWidget(button("Apply", self.accept, "primary"))
+        col.addLayout(footer)
+
+    def select(self, name):
+        self.name = name
+        for n, b in self.options:
+            change(b, "primary" if n == name else "")
+
+
+class Live(QWidget):
+    receive = Signal(int, int, str, object)
+    audio = Signal(int, str, object)
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Kite Live")
+        self.setObjectName("window")
+        self.setStyleSheet(STYLE)
+        self.setMinimumSize(788, 570)
+        dim = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(dim.width() - 40, 950), min(dim.height() - 62, 728))
+        self.cfg = QSettings(str(ROOT / "preferences.ini"), QSettings.IniFormat)
+        self.name = self.cfg.value("mascot", "Kite")
+        if self.name not in NAMES:
+            self.name = "Kite"
+        self.motion = self.cfg.value("motion", True, type=bool)
+        self.pause_ms = self.cfg.value("pause", 670, type=int)
+        if self.pause_ms not in (450, 670, 1100):
+            self.pause_ms = 670
+        self.dev = None
+        self.headphones = self.cfg.value("headphones", False, type=bool)
+        self.review_all = self.cfg.value("review", False, type=bool)
+        self.light = self.cfg.value("light", False, type=bool)
+        self.replies = self.cfg.value("replies", True, type=bool)
+        self.setWindowIcon(icon(self.name))
+        self.brain = planner.Intelligence()
+        self.voice = VoiceHost(self.audio.emit)
+        self.epoch = 0
+        self.turn = 0
+        self.target = None
+        self.feed = None
+        self.driver = None
+        self.stop = threading.Event()
+        self.cancel = threading.Event()
+        self.mic_ready = False
+        self.talking = False
+        self.closed = False
+        self.phase = "idle"
+        self.pending = None
+        self.frame_no = 0
+        self.frame = None
+        self.counter = deque()
+        self.last_action = ""
+        self.fragment = ""
+        self.utterance = 0
+        self.confident = True
+        self.active_voice = False
+        self.report = []
+        self.timestamps = []
+        self.audio.connect(self.on_audio)
+        self.receive.connect(self.on_event)
+        self.pointer = Pointer()
+        self.mini = Floating(self.restore, self.listen, self.stop_all)
+        self.mini.buddy.name = self.name
+        self.mini.buddy.set_motion(self.motion)
+        self.render_ui()
+        self.refresh()
+        self.beat = QTimer(self)
+        self.beat.timeout.connect(self.tick)
+        self.beat.start(32)
+        self.stats = QTimer(self)
+        self.stats.timeout.connect(self.metrics)
+        self.stats.start(1000)
+        self.esc = QShortcut(QKeySequence("Escape"), self)
+        self.esc.activated.connect(self.cancel_action)
+        self.listener = QShortcut(QKeySequence("Ctrl+Space"), self)
+        self.listener.activated.connect(self.listen)
+        self.stop_shortcut = QShortcut(QKeySequence("F8"), self)
+        self.stop_shortcut.activated.connect(self.stop_all)
+        self.metrics()
+        self.last_interaction = time.monotonic()
+        self.set_state("Ready", "Select an app or say “Open Calculator”.")
+        self.update_controls()
+        self.entry.setFocus()
+
+    def render_ui(self):
+        main = box(self, space=12, pad=(21, 12, 21, 16))
+        head = box(row=True, space=9)
+        self.buddy = Buddy(self.name, 60)
+        self.buddy.set_motion(self.motion)
+        head.addWidget(self.buddy)
+        brand = box(space=0)
+        brand.addWidget(
+            label("Kite Live", "font-size:23px;font-weight:750;letter-spacing:-.7px;color:#14294B")
+        )
+        self.memory = label("Local on this PC", MUTED)
+        brand.addWidget(self.memory)
+        head.addLayout(brand)
+        head.addStretch()
+        self.speaker = button("", self.toggle_sound, "flat", "audio", "Toggle spoken replies")
+        self.speaker.setFixedSize(39, 38)
+        head.addWidget(self.speaker)
+        head.addWidget(button("", self.options, "flat", "settings", "Voice, mascot and memory settings"))
+        head.addWidget(button("  Mini", self.compact, "flat", "mini", "Floating companion"))
+        self.halt = button(
+            "  Stop   F8", self.stop_all, "danger", "stop", "End capture and listening now"
+        )
+        head.addWidget(self.halt)
+        main.addLayout(head)
+        shell = surface()
+        main.addWidget(shell, 1)
+        center = box(shell, space=11, pad=13)
+        line = box(row=True, space=7)
+        self.back = button("", self.change_target, "flat", "window", "Choose another app")
+        line.addWidget(self.back)
+        self.caption = label("Choose an app", BOLD)
+        self.caption.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        line.addWidget(self.caption, 1)
+        self.reload = button("  Refresh", self.refresh, "flat", "refresh", "Refresh open windows")
+        self.numbers = button("  Numbers", self.labels, "flat", "number", "Number the controls on screen")
+        line.addWidget(self.reload)
+        line.addWidget(self.numbers)
+        self.input_mode = combo(["Kite pointer", "System mouse"], "Kite pointer")
+        self.input_mode.setToolTip(
+            "Kite uses app accessibility controls. System mouse moves your real pointer and requires review."
+        )
+        self.input_mode.currentIndexChanged.connect(self.mode_changed)
+        self.speed = combo(["Steady", "Fast", "Turbo"], self.cfg.value("speed", "Fast"))
+        self.speed.setToolTip("Pointer and input pace")
+        self.speed.currentTextChanged.connect(lambda txt: self.cfg.setValue("speed", txt))
+        line.addWidget(self.input_mode)
+        line.addWidget(self.speed)
+        center.addLayout(line)
+        middle = box(row=True, space=11)
+        self.pages = QStackedWidget()
+        self.home = QWidget()
+        choose = box(self.home, space=8, pad=0)
+        self.apps = QListWidget()
+        self.apps.setAccessibleName("Available apps. Click to connect.")
+        self.apps.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.apps.itemClicked.connect(self.choose_app)
+        self.apps.itemActivated.connect(self.choose_app)
+        choose.addWidget(self.apps, 1)
+        quick = box(row=True, space=6)
+        quick.addWidget(label("Open", MUTED))
+        for name in ("Calculator", "Notepad", "Paint"):
+            quick.addWidget(button(name, lambda _, n=name: self.launch(n.lower()), "suggest"))
+        quick.addStretch()
+        choose.addLayout(quick)
+        self.pages.addWidget(self.home)
+        self.view = Preview()
+        self.view.pick.connect(self.mark)
+        self.pages.addWidget(self.view)
+        middle.addWidget(self.pages, 1)
+        panel = surface("well")
+        panel.setFixedWidth(253)
+        rhs = box(panel, pad=13, space=9)
+        self.stage = label("Ready", BOLD)
+        rhs.addWidget(self.stage)
+        self.details = QPlainTextEdit()
+        self.details.setReadOnly(True)
+        self.details.setFrameStyle(0)
+        self.details.setAccessibleName("Kite response")
+        rhs.addWidget(self.details, 1)
+        self.yes = button("Allow plan", self.approve, "primary")
+        self.no = button("Cancel", self.cancel_action, "danger")
+        rhs.addWidget(self.yes)
+        rhs.addWidget(self.no)
+        self.speedinfo = label("", MUTED, True)
+        rhs.addWidget(self.speedinfo)
+        self.fps = label("", MUTED, True)
+        rhs.addWidget(self.fps)
+        middle.addWidget(panel)
+        center.addLayout(middle, 1)
+        self.note = label("", MUTED, True)
+        center.addWidget(self.note)
+        talk = box(row=True, space=10)
+        self.mic = button(
+            "  Listen", self.listen, "primary", "mic", "Continuous English commands · Ctrl+Space"
+        )
+        self.mic.setMinimumWidth(118)
+        self.mic.setMinimumHeight(40)
+        talk.addWidget(self.mic)
+        self.level = QProgressBar()
+        self.level.setFixedSize(66, 7)
+        self.level.setTextVisible(False)
+        self.level.setRange(0, 100)
+        self.level.setStyleSheet(
+            "QProgressBar{border:0;background:#DDE5F4;border-radius:3px} QProgressBar::chunk{background:#0FAA82;border-radius:3px}"
+        )
+        self.level.setValue(0)
+        talk.addWidget(self.level)
+        self.heard = label(
+            "Click Listen once. Speak normally and pause between commands.",
+            "font-size:14px;color:#32486B",
+            True,
+        )
+        self.heard.setMaximumHeight(47)
+        self.heard.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        talk.addWidget(self.heard, 1)
+        main.addLayout(talk)
+        bar = surface()
+        entry = box(bar, row=True, pad=(14, 8, 10, 8), space=10)
+        self.entry = QLineEdit()
+        from PySide6.QtGui import QColor, QPalette
+
+        palette = self.entry.palette()
+        palette.setColor(QPalette.PlaceholderText, QColor("#637690"))
+        self.entry.setPalette(palette)
+        self.entry.setPlaceholderText("Type a request or ask about your window…")
+        self.entry.setClearButtonEnabled(True)
+        self.entry.setMaxLength(720)
+        self.entry.setAccessibleName("Instruction")
+        self.entry.returnPressed.connect(self.submit)
+        entry.addWidget(self.entry, 1)
+        self.send = button("  Run", self.submit, "primary", "send", "Run typed command")
+        self.send.setMinimumHeight(40)
+        entry.addWidget(self.send)
+        main.addWidget(bar)
+        deck = box(row=True, space=6)
+        self.suggest = []
+        for i in range(3):
+            b = button("", lambda _, j=i: self.example(j), "suggest")
+            deck.addWidget(b)
+            self.suggest.append(b)
+        deck.addStretch()
+        main.addLayout(deck)
+
+    def refresh(self):
+        if self.target:
+            return
+        self.apps.clear()
+        self.catalog = win.windows()
+        for title, t in self.catalog:
+            proc = win.process_name(t)
+            if not proc:
+                continue
+            row = QListWidgetItem(glyph("window"), title[:87])
+            row.setData(Qt.UserRole, (title, t))
+            row.setToolTip(title + "  ·  " + proc)
+            self.apps.addItem(row)
+        if self.apps.count() == 0:
+            row = QListWidgetItem("Open a window, then click Refresh.")
+            row.setFlags(Qt.NoItemFlags)
+            self.apps.addItem(row)
+        self.caption.setText("Choose an app")
+        self.note.setText(
+            "A click shares that window with Kite on this PC. Use F8 to disconnect and stop listening."
+        )
+        self.examples(["Open Calculator", "Open Notepad", "Open Paint"])
+
+    def examples(self, items):
+        for b, s in zip(self.suggest, items):
+            b.setText(s)
+
+    def example(self, index):
+        self.command(self.suggest[index].text())
+
+    def set_state(self, heading, text=None):
+        self.stage.setText(heading)
+        if text is not None:
+            self.details.setPlainText(text)
+        short = (text or heading).strip().replace("\n", " ")
+        self.mini.info.setText(short if len(short) < 49 else short[:46] + "…")
+        self.mini.info.setToolTip(text or heading)
+        self.update_mood()
+
+    def update_mood(self):
+        mood = (
+            "speaking"
+            if self.talking
+            else "thinking"
+            if self.phase in ("planning", "acting", "launching")
+            else "listening"
+            if self.mic_ready
+            else "ready"
+            if self.target
+            else "paused"
+        )
+        for b in (self.buddy, self.mini.buddy):
+            if b.mood != mood:
+                b.mood = mood
+                b.update()
+
+    def update_controls(self):
+        linked = self.target is not None
+        idle = self.phase == "idle"
+        self.back.setVisible(linked)
+        self.reload.setVisible(not linked)
+        self.numbers.setVisible(linked)
+        self.halt.setEnabled(True)
+        self.apps.setEnabled(idle)
+        self.mic.setText("  Pause mic" if self.voice.listening else "  Listen")
+        self.mic.setIcon(glyph("mic", "#056A51" if self.voice.listening else "#FFFFFF"))
+        change(self.mic, "live" if self.voice.listening else "primary")
+        change(self.mini.audio, "live" if self.voice.listening else "")
+        self.speaker.setIcon(glyph("audio" if self.replies else "muted"))
+        self.speaker.setToolTip("Spoken replies on" if self.replies else "Spoken replies off")
+        self.yes.setVisible(self.phase == "review")
+        self.no.setVisible(not idle)
+        self.send.setText("  Run" if idle else "  Replace")
+        self.input_mode.setEnabled(idle)
+        self.speed.setEnabled(idle)
+        self.numbers.setEnabled(idle)
+        self.view.setEnabled(idle)
+        self.level.setVisible(self.voice.listening)
+        self.pages.setCurrentIndex(1 if linked else 0)
+        if self.feed:
+            self.feed.busy = not idle
+        self.update_mood()
+
+    def options(self):
+        dlg = Options(self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        self.name = dlg.name
+        self.motion = dlg.motion.isChecked()
+        restart = self.voice.listening
+        self.dev = dlg.devices.currentData()
+        self.pause_ms = (450, 670, 1100)[dlg.pause.currentIndex()]
+        self.headphones = dlg.headphones.isChecked()
+        self.review_all = dlg.review.isChecked()
+        self.light = dlg.light.isChecked()
+        for key, val in [
+            ("mascot", self.name),
+            ("motion", self.motion),
+            ("pause", self.pause_ms),
+            ("headphones", self.headphones),
+            ("review", self.review_all),
+            ("light", self.light),
+        ]:
+            self.cfg.setValue(key, val)
+        for b in (self.buddy, self.mini.buddy):
+            b.name = self.name
+            b.set_motion(self.motion)
+            b.update()
+        self.setWindowIcon(icon(self.name))
+        if restart:
+            self.mute()
+            self.listen()
+
+    def toggle_sound(self):
+        self.replies = not self.replies
+        self.cfg.setValue("replies", self.replies)
+        if not self.replies:
+            self.voice.silence()
+        self.update_controls()
+
+    def compact(self):
+        if not self.mini.isVisible():
+            work = self.screen().availableGeometry()
+            self.mini.move(work.right() - self.mini.width() - 14, work.bottom() - self.mini.height() - 14)
+            self.mini.show()
+        if self.feed:
+            self.feed.compact = True
+        self.hide()
+
+    def restore(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.mini.hide()
+        if self.feed:
+            self.feed.compact = False
+
+    def arm(self):
+        if getattr(self, "armed", False) and not self.stop.is_set():
+            return
+        self.stop = threading.Event()
+        self.armed = True
+        current = self.stop
+        win.run_thread(win.watch_stop, current, lambda: self.receive.emit(-1, -1, "stop", current))
+
+    def choose_app(self, item):
+        pair = item.data(Qt.UserRole)
+        if pair and not self.target:
+            self.connect_app(*pair)
+
+    def change_target(self):
+        self.cancel_action(False)
+        self.epoch += 1
+        if self.feed:
+            self.feed.stop.set()
+        self.target = self.frame = self.feed = self.driver = None
+        self.view.clear()
+        self.pointer.clear()
+        self.refresh()
+        self.update_controls()
+        self.set_state(
+            "Choose an app", "Click a window or say its name. The previous preview has stopped."
+        )
+
+    def connect_app(self, title, t):
+        self.cancel_action(False)
+        try:
+            win.allowed(t)
+        except Exception as ex:
+            self.set_state(
+                "Unavailable", str(ex) if isinstance(ex, Halt) else "Refresh the list and try again."
+            )
+            self.refresh()
+            return
+        if self.feed:
+            self.feed.stop.set()
+        self.arm()
+        self.epoch += 1
+        epoch = self.epoch
+        self.target = t
+        self.driver = Driver(t)
+        self.frame = None
+        self.frame_no = 0
+        self.view.clear()
+        self.caption.setText(title[:43] + ("…" if len(title) > 43 else ""))
+        self.caption.setToolTip(title)
+        self.feed = win.Feed(
+            t, threading.Event(), lambda reason: self.receive.emit(epoch, 0, "lost", reason)
+        )
+        win.run_thread(self.feed.run)
+        app = win.process_name(t).lower()
+        if app in ("calculator", "calculatorapp"):
+            self.examples(["Calculate 7 plus 5", "Click Clear", "What is on screen?"])
+        elif app == "notepad":
+            self.examples(['Type "Hello from Kite"', "What do you see?", "Show numbers"])
+        else:
+            self.examples(["Show numbers", "Scroll down", "What do you see?"])
+        self.set_state(
+            "Connected",
+            "Say a control name, such as “Click Search”. You can also click the preview or ask what’s visible.",
+        )
+        self.mode_changed()
+        self.update_controls()
+
+    def mode_changed(self, *_):
+        if not self.target:
+            return
+        self.note.setText(
+            "Uses accessible controls without moving your own pointer. Review any step Kite is unsure about."
+            if self.input_mode.currentIndex() == 0
+            else "System mouse takes over your pointer and types at the caret. Every plan requires review. F8 stops."
+        )
+
+    def launch(self, key, rest=""):
+        self.cancel_action(False)
+        if self.target:
+            self.change_target()
+        self.arm()
+        self.phase = "launching"
+        self.set_state("Opening app", key.title())
+        self.update_controls()
+
+        def do_launch():
+            def find():
+                return [
+                    (s, t)
+                    for s, t in win.windows()
+                    if win.process_name(t).lower()
+                    in {key, key + "app", "mspaint" if key == "paint" else key}
+                ]
+
+            items = find()
+            if not items:
+                win.launch_known(key)
+            end = time.monotonic() + 9
+            while not items and time.monotonic() < end:
+                if cancel.wait(0.11):
+                    raise InterruptedError
+                items = find()
+            if not items:
+                raise Halt("Open the app, then use Refresh.")
+            if len(items) > 1:
+                raise Halt("Several windows match. Please select the one you want.")
+            return *items[0], rest
+
+        cancel = self.cancel
+        self.job("launch", do_launch)
+
+    def job(self, tag, fn):
+        e, n = self.epoch, self.turn
+
+        def execute():
+            try:
+                data = fn()
+                kind = tag
+            except InterruptedError:
+                return
+            except Halt as ex:
+                kind = "error"
+                data = str(ex)
+            except Exception:
+                kind = "error"
+                if os.environ.get("KITE_DEBUG"):
+                    traceback.print_exc()
+                data = {
+                    "plan": "Could not interpret that request. Try a control name or Show numbers.",
+                    "acted": "The app did not confirm the action. Check it before repeating.",
+                    "launch": "Could not open that app. Select it from the window list.",
+                    "numbers": "Could not read those controls.",
+                }.get(tag, "Window unavailable.")
+            try:
+                self.receive.emit(e, n, kind, data)
+            except RuntimeError:
+                pass
+
+        win.run_thread(execute)
+
+    def notify(self):
+        e, n = self.epoch, self.turn
+        return lambda kind, value: self.receive.emit(e, n, kind, value)
+
+    def say(self, text):
+        if self.replies and text and not self.closed:
+            self.voice.speak(text)
+
+    def cancel_action(self, announce=True):
+        self.cancel.set()
+        self.turn += 1
+        self.cancel = threading.Event()
+        self.phase = "idle"
+        self.pending = None
+        self.view.steps = []
+        self.view.aim = None
+        self.pointer.clear()
+        self.view.update()
+        self.voice.silence()
+        self.update_controls()
+        if announce:
+            self.set_state(
+                "Cancelled", "No more steps will run. Anything already done remains in the app."
+            )
+
+    def stop_all(self, *_):
+        self.stop.set()
+        self.armed = False
+        self.mute()
+        self.change_target()
+        self.brain.release()
+        self.entry.clear()
+        self.counter.clear()
+        self.last_action = ""
+        self.input_mode.setCurrentIndex(0)
+        self.set_state("Stopped", "Microphone, preview and control are off.")
+        if not self.isVisible():
+            self.restore()
+
+    def submit(self):
+        command = self.entry.text().strip()
+        if command:
+            self.entry.clear()
+            self.command(command)
+
+    def labels(self):
+        if self.view.marks:
+            self.view.marks = []
+            self.view.update()
+            change(self.numbers, "flat")
+            return
+        if not self.target:
+            return
+        self.phase = "planning"
+        self.update_controls()
+        t = self.target
+        self.job("numbers", lambda: access.numbered(access.controls(t)))
+
+    def mark(self, pt):
+        if self.phase != "idle" or not self.target or not self.frame:
+            return
+        self.cancel_action(False)
+        self.started = time.perf_counter()
+        self.request = "Click the selected position"
+        self.confident = True
+        self.active_voice = False
+        ref = self.frame
+        target = self.target
+        self.phase = "planning"
+        self.update_controls()
+
+        def plan():
+            pair = access.target_at([(n, None) for n in access.controls(target)], pt)
+            step = (
+                Step("click", node=pair[0])
+                if pair and pair[0].role != "document"
+                else Step("click", point=pt)
+            )
+            return (
+                Plan([step], review=True, source="Preview").check(),
+                ref,
+                target.verify(),
+                gui.GetWindowText(target.hwnd),
+            )
+
+        self.job("plan", plan)
+
+    def command(self, raw, from_voice=False, confident=True):
+        if self.closed:
+            return
+        q = strip_request(raw)
+        key = norm(q)
+        if not key and not raw.strip():
+            return
+        if key in ("stop listening", "mute microphone", "pause listening", "pause mic"):
+            self.mute()
+            self.set_state("Microphone off", "Select Listen to start again.")
+            return
+        if key in ("stop", "stop everything", "disconnect", "stop kite", "stop all"):
+            self.stop_all()
+            return
+        if key in ("cancel", "cancel action", "cancel that", "never mind", "nevermind", "wait", "no"):
+            self.cancel_action()
+            return
+        if key in ("mute", "be quiet", "mute replies", "stop talking"):
+            if self.replies:
+                self.toggle_sound()
+            return
+        if key in ("unmute", "speak", "talk to me", "enable replies"):
+            if not self.replies:
+                self.toggle_sound()
+            self.say("Spoken replies are on.")
+            return
+        if self.phase == "review" and key in (
+            "allow plan",
+            "approve",
+            "go ahead",
+            "do it",
+            "allow once",
+            "confirm",
+        ):
+            if confident and not self.input_mode.currentIndex():
+                self.approve()
+            elif self.input_mode.currentIndex():
+                self.set_state("Review required", "Click Allow plan to use your physical mouse.")
+            return
+        self.cancel_action(False)
+        self.active_voice = from_voice
+        self.confident = confident
+        self.started = time.perf_counter()
+        self.request = q
+        self.last_interaction = time.monotonic()
+        if key in ("mini mode", "minimize kite", "hide kite", "compact mode"):
+            self.compact()
+            return
+        if key in ("show kite", "show controls", "expand kite"):
+            self.restore()
+            return
+        if key in ("change window", "switch window", "switch app", "choose app", "show apps"):
+            self.change_target()
+            self.restore()
+            return
+        if key in ("show numbers", "number controls", "hide numbers", "show labels", "hide labels"):
+            if not self.target:
+                self.set_state("Choose an app", "Choose a window first.")
+                return
+            if key.startswith("hide"):
+                self.view.marks = []
+                self.view.update()
+                return
+            if not self.isVisible():
+                self.restore()
+            if not self.view.marks:
+                self.labels()
+            return
+        launch = re.fullmatch(
+            r"(?:open|launch|start|show|switch to|use|go to)\s+(?:the\s+)?(?:windows\s+)?(calculator|notepad|note pad|paint)(?: app)?(?:\.?[,; ]+(?:and |then |and then )*(.+?))?[.!?]*",
+            q,
+            re.I,
+        )
+        if launch and confident:
+            rest = (launch[2] or "").strip(".,! ")
+            if rest and not re.match(
+                r"^(click|type|enter|press|write|scroll|compute|calculate|point|move|what)\b", rest, re.I
+            ):
+                self.set_state("Please clarify", "Say the app name, then give one command.")
+                return
+            self.launch(launch[1].replace(" ", "").lower(), rest)
+            return
+        swap = re.fullmatch(r"(?:switch to|use|show me|open|go to|select window)\s+(.+)", q, re.I)
+        if swap and confident:
+            keyword = norm(swap[1])
+            hits = [
+                (title, t)
+                for title, t in win.windows()
+                if keyword and (keyword in norm(win.process_name(t)) or keyword in norm(title))
+            ]
+            if len(hits) == 1:
+                self.connect_app(*hits[0])
+                return
+            if len(hits) > 1:
+                self.set_state("Pick a window", "Several windows match. Click the one you want.")
+                return
+        if not self.target or not self.feed:
+            self.set_state("Pick an app", "Click an open window first, or say “Open Calculator”.")
+            self.say("Choose a window first.")
+            return
+        self.phase = "planning"
+        self.set_state("Finding controls…", q)
+        self.update_controls()
+        notify = self.notify()
+        t = self.target
+        feed = self.feed
+        cancel = self.cancel
+        marks = self.view.marks
+
+        def build():
+            bounds = t.verify()
+            title = gui.GetWindowText(t.hwnd)
+            frame = feed.frame()
+            plan = planner.build(t, q, frame, self.brain, lambda v: notify("status", v), cancel, marks)
+            return plan, frame, bounds, title
+
+        self.job("plan", build)
+
+    def propose(self, plan, frame, bounds, title):
+        if plan.answer:
+            self.complete("Answer", plan.answer, plan.answer)
+            return
+        self.pending = (plan, frame, bounds, title)
+        self.report = [str(i + 1) + ".  " + s.describe() for i, s in enumerate(plan.steps)]
+        self.view.marks = []
+        change(self.numbers, "flat")
+        if (
+            plan.review
+            or self.review_all
+            or self.input_mode.currentIndex()
+            or not self.confident
+            or any(
+                s.kind == "click" and s.node and s.node.role in ("link", "menu", "item", "combo")
+                for s in plan.steps
+            )
+        ):
+            self.phase = "review"
+            self.expire = time.monotonic() + 45
+            self.view.load(frame)
+            self.view.steps = plan.steps
+            self.view.update()
+            self.set_state(
+                "Review plan",
+                "\n".join(self.report)
+                + "\n\n"
+                + (
+                    "Click Allow plan to use the real mouse."
+                    if self.input_mode.currentIndex()
+                    else "Say “allow plan” or “cancel”."
+                ),
+            )
+            if not self.isVisible() or not self.isActiveWindow():
+                self.restore()
+            self.update_controls()
+            self.say("Please check the preview.")
+        else:
+            self.approve()
+
+    def approve(self):
+        if not self.pending or not self.target or self.stop.is_set():
+            return
+        if self.phase == "review" and time.monotonic() > self.expire:
+            self.cancel_action()
+            return
+        plan, frame, bounds, title = self.pending
+        if gui.GetWindowText(self.target.hwnd) != title:
+            self.cancel_action(False)
+            self.set_state("Window changed", "Please check the target before trying again.")
+            return
+        self.voice.silence()
+        self.view.steps = []
+        self.phase = "acting"
+        self.update_controls()
+        self.timestamps = []
+        self.set_state("Working…", "\n".join(self.report))
+        driver = self.driver
+        stop = self.stop
+        cancel = self.cancel
+        note = self.notify()
+        pace = self.speed.currentText()
+        physical = bool(self.input_mode.currentIndex())
+        handles = [int(self.winId()), int(self.mini.winId())]
+        if physical:
+            try:
+                gui.SetForegroundWindow(self.target.hwnd)
+            except Exception:
+                pass
+
+        def do():
+            if physical:
+                until = time.monotonic() + 1
+                while gui.GetForegroundWindow() != driver.target.hwnd:
+                    if time.monotonic() > until:
+                        raise Halt("Activate the selected app before using System mouse.")
+                    if cancel.wait(0.01):
+                        raise InterruptedError
+            result = driver.execute(plan, frame, bounds, stop, cancel, note, pace, physical, handles)
+            if plan.source == "Calculator":
+                display = next(
+                    (n.label for n in access.controls(driver.target) if n.uid == "CalculatorResults"), ""
+                )
+                if display:
+                    result.feedback = display
+                    result.observed = True
+            return result
+
+        self.job("acted", do)
+
+    def complete(self, heading, text, reply=""):
+        self.phase = "idle"
+        self.pending = None
+        self.view.steps = []
+        self.update_controls()
+        self.set_state(heading, text)
+        if reply:
+            self.say(reply)
+        if self.light and not self.brain.active:
+            self.brain.release()
+
+    def on_event(self, epoch, turn, kind, value):
+        if self.closed:
+            return
+        if kind == "stop":
+            if self.stop is value:
+                self.stop_all()
+            return
+        if self.epoch != epoch or self.stop.is_set():
+            return
+        if kind == "lost":
+            self.change_target()
+            self.set_state("Disconnected", value)
+            return
+        if self.turn != turn or self.cancel.is_set():
+            return
+        if kind == "launch":
+            title, t, rest = value
+            self.connect_app(title, t)
+            if rest:
+                epoch = self.epoch
+                turn = self.turn
+
+                def resume():
+                    if self.epoch == epoch and self.turn == turn and self.target:
+                        self.command(rest, self.active_voice)
+
+                QTimer.singleShot(360, resume)
+            elif self.active_voice:
+                self.say("Ready.")
+        if kind == "status":
+            self.set_state(value, self.request)
+        if kind == "numbers":
+            self.view.marks = value
+            self.view.update()
+            self.phase = "idle"
+            self.update_controls()
+            if value:
+                change(self.numbers, "live")
+            self.set_state(
+                "Numbered controls",
+                f"{len(value)} controls. Say “click number three” or click a spot in the preview."
+                if value
+                else "No accessible controls. Try the preview with System mouse.",
+            )
+        if kind == "plan":
+            self.propose(*value)
+        if kind == "moving":
+            i, step, delay = value
+            self.stage.setText(f"Step {i + 1} of {len(self.report)}")
+            if step.pos and not self.input_mode.currentIndex():
+                self.view.aim = step.pos
+                self.mark_until = time.monotonic() + 0.58
+                try:
+                    self.pointer.mark(self.target, step.pos, delay)
+                except Exception:
+                    self.pointer.clear()
+        if kind == "sent":
+            i, s, when = value
+            self.timestamps.append(when)
+            if s.kind == "click":
+                self.counter.append(when)
+            self.report[i] = "✓  " + s.describe()
+            self.details.setPlainText("\n".join(self.report))
+        if kind == "acted":
+            elapsed = max(0.001, time.perf_counter() - self.started)
+            self.last_action = f"{value.count} actions  ·  {elapsed:.2f} s"
+            self.metrics()
+            answer = (
+                value.feedback
+                if value.feedback.startswith("Display")
+                else ("Done." if value.observed else "Please check the result.")
+            )
+            self.complete(
+                "Complete" if value.observed else "Check result",
+                value.feedback + "\n\n" + "\n".join(self.report),
+                answer if self.active_voice or answer != "Done." else "",
+            )
+        if kind == "error":
+            self.complete("Paused", value, value if self.active_voice else "")
+
+    def tick(self):
+        if self.closed:
+            return
+        if self.phase == "review" and time.monotonic() > self.expire:
+            self.cancel_action()
+        if not self.feed:
+            return
+        latest = self.feed.latest
+        if latest and latest[0] != self.frame_no and self.phase != "review":
+            self.frame_no, self.frame, _ = latest
+            if self.isVisible() and not self.isMinimized():
+                self.view.load(self.frame)
+        if self.view.aim and time.monotonic() > self.mark_until:
+            self.view.aim = None
+            self.view.update()
+
+    def metrics(self):
+        now = time.monotonic()
+        while self.counter and now - self.counter[0] > 60:
+            self.counter.popleft()
+        if (
+            self.voice.proc
+            and not self.voice.listening
+            and not self.talking
+            and now - self.voice.last_use > 45
+        ):
+            self.voice.stop()
+        if self.brain.pid and not self.brain.active and now - self.brain.last > 90:
+            self.brain.release()
+        ram, private = memory_mb(
+            os.getpid(), self.brain.pid, self.voice.proc.pid if self.voice.proc else None
+        )
+        self.memory.setText(
+            "On device    ·    "
+            + (f"{ram / 1024:.1f} GiB" if ram >= 1024 else f"{round(ram)} MiB")
+            + " RAM"
+        )
+        self.memory.setToolTip(
+            f"App and model processes • {ram:g} MiB resident • {private:g} MiB private commit. Excludes GPU memory."
+        )
+        self.speedinfo.setText(self.last_action)
+        self.fps.setText(
+            (f"{self.feed.fps:.0f} fps   ·   " if self.feed else "")
+            + f"{len(self.counter)} clicks in last 60s"
+        )
+
+    def listen(self):
+        if self.voice.listening:
+            self.mute()
+            return
+        self.arm()
+        self.voice.listen(self.dev, self.pause_ms, not self.headphones, self.replies)
+        self.heard.setText("Warming up English speech…")
+        self.update_controls()
+
+    def mute(self):
+        self.voice.stop()
+        self.talking = False
+        self.mic_ready = False
+        self.fragment = ""
+        self.level.setValue(0)
+        self.buddy.level = 0
+        self.mini.buddy.level = 0
+        self.heard.setText("Mic off. Click Listen once to start continuous English commands.")
+        self.update_controls()
+
+    def on_audio(self, serial, kind, value):
+        if self.closed or self.voice.serial != serial:
+            return
+        if kind == "voice_error":
+            self.heard.setText(value)
+        if kind == "speaking":
+            self.talking = value
+            self.update_mood()
+            if self.mic_ready and not self.headphones:
+                self.heard.setText(
+                    "Speaking… I’ll listen again automatically." if value else "Listening…"
+                )
+        if kind == "loading":
+            self.heard.setText(value)
+        if kind == "open":
+            self.mic_ready = True
+            self.heard.setText("Listening in English. Pause between commands.")
+            self.mic.setToolTip(f"{value[0]} · {value[1]} Hz. Click to pause.")
+            self.update_mood()
+        if kind == "start":
+            self.utterance = value
+            self.heard.setText("Hearing you…")
+            self.voice.silence()
+        if kind == "level":
+            self.level.setValue(round(value * 100))
+            self.buddy.level = value
+            self.mini.buddy.level = value
+        if kind == "noise":
+            self.heard.setText("Listening…")
+        if kind == "overlong":
+            self.heard.setText("Please break that into shorter commands. Nothing was run.")
+        if kind == "drop":
+            self.heard.setText(value)
+        if kind == "decoding":
+            self.heard.setText("Checking the full sentence…")
+        if kind == "fault":
+            self.mute()
+            self.heard.setText(value)
+        if kind in ("partial", "final"):
+            token, text, certain, duration = value
+            if kind == "partial":
+                if text and token == self.utterance:
+                    self.heard.setText(text + " …")
+                return
+            if not text:
+                self.heard.setText("Listening…")
+                return
+            if norm(strip_request(text)) in (
+                "stop",
+                "stop listening",
+                "cancel",
+                "stop kite",
+                "stop all",
+                "wait",
+                "disconnect",
+            ):
+                self.fragment = ""
+                self.command(text, True, certain)
+                return
+            if self.fragment and time.monotonic() < self.fragment_time + 5:
+                text = self.fragment + " " + text
+                certain = certain and self.fragment_certain
+            self.fragment = ""
+            if continuation(text):
+                self.fragment = text.rstrip(" ,.?!")
+                self.fragment_time = time.monotonic()
+                self.fragment_certain = certain
+                self.heard.setText(self.fragment + " …")
+                return
+            self.heard.setText("Heard  ·  " + text)
+            self.heard.setToolTip(f"English · {duration * 1000:.0f} ms decode")
+            if norm(text) in (
+                "thanks",
+                "thank you",
+                "okay",
+                "hi",
+                "hello",
+                "hello kite",
+                "hey kite",
+                "kite",
+            ):
+                self.say("I’m here.")
+                return
+            if not certain and norm(text) not in ("stop", "stop listening", "cancel"):
+                self.entry.setText(text)
+                self.set_state(
+                    "Please repeat", "I’m unsure about that. Try again or correct the words below."
+                )
+                return
+            self.command(text, True, certain)
+
+    def shutdown(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.stop.set()
+        self.cancel.set()
+        if self.feed:
+            self.feed.stop.set()
+        self.voice.stop()
+        self.brain.release(True)
+        self.pointer.clear()
+        self.mini.hide()
+        self.cfg.sync()
+
+    def closeEvent(self, e):
+        self.shutdown()
+        e.accept()
+        QApplication.quit()
